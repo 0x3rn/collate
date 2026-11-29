@@ -186,8 +186,8 @@ export function InsufficientCreditsModal({
           </div>
 
           <p className="text-xs text-[var(--neutral-500)] leading-relaxed">
-            You are only charged when the work finishes. If it stops partway, the credits go back to
-            you automatically.
+            You are only charged when the work finishes. If it stops partway, credits are refunded
+            automatically.
           </p>
         </>
       ) : null}
