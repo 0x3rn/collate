@@ -31,11 +31,16 @@ import {
 } from "./providers/deepseek";
 import {
   buildGoogleRequestBody,
+  hasConfiguredGoogleCredentials,
   parseGoogleResponse,
-  resolveGoogleEndpoint,
+  resolveGoogleEndpointWithAuth,
   type GoogleEndpointUsed,
   type GoogleProviderEnv,
 } from "./providers/google";
+import {
+  invalidateGoogleCloudAccessToken,
+  type GoogleOAuthDeps,
+} from "./providers/google-gcp-auth";
 import {
   buildOpenAIRequestBody,
   parseOpenAIResponse,
@@ -197,7 +202,7 @@ export function resolveAnthropicEndpoint(
  */
 export function hasConfiguredLlmProvider(env: AIGatewayEnv): boolean {
   if (
-    env.GEMINI_API_KEY?.trim() ||
+    hasConfiguredGoogleCredentials(env) ||
     env.OPENAI_API_KEY?.trim() ||
     env.DEEPSEEK_API_KEY?.trim() ||
     env.ANTHROPIC_API_KEY?.trim()
@@ -261,15 +266,16 @@ function parseAnthropicResponse(
   };
 }
 
-function resolveProviderEndpoint(
+async function resolveProviderEndpoint(
   provider: LLMProvider,
   model: string,
   env: AIGatewayEnv,
-  metadata: Record<string, string>
-): ResolvedEndpoint {
+  metadata: Record<string, string>,
+  oauthDeps: GoogleOAuthDeps
+): Promise<ResolvedEndpoint> {
   switch (provider) {
     case "google":
-      return resolveGoogleEndpoint(model, env, metadata);
+      return resolveGoogleEndpointWithAuth(model, env, metadata, oauthDeps);
     case "openai":
       return resolveOpenAIEndpoint(env, metadata);
     case "deepseek":
@@ -403,7 +409,12 @@ function defaultId(): string {
 
 export { isCloudflareAiGatewayEnabled } from "./gateway";
 export { resolveDeepSeekEndpoint } from "./providers/deepseek";
-export { resolveGoogleEndpoint } from "./providers/google";
+export {
+  hasConfiguredGoogleCredentials,
+  resolveGeminiBackend,
+  resolveGoogleEndpoint,
+  resolveGoogleEndpointWithAuth,
+} from "./providers/google";
 export { resolveOpenAIEndpoint } from "./providers/openai";
 
 /**
@@ -479,7 +490,6 @@ export async function callLLM(rawInput: CallLLMInput, ctx: CallLLMContext): Prom
     ...(input.projectId ? { projectId: input.projectId } : {}),
   };
 
-  const endpoint = resolveProviderEndpoint(provider, model, ctx.env, metadata);
   const body = buildProviderRequestBody(provider, model, input);
 
   const startedAt = nowFn();
@@ -487,6 +497,11 @@ export async function callLLM(rawInput: CallLLMInput, ctx: CallLLMContext): Prom
   const timer = setTimeout(() => controller.abort(), input.timeoutMs);
 
   try {
+    const endpoint = await resolveProviderEndpoint(provider, model, ctx.env, metadata, {
+      fetchFn,
+      timeoutMs: Math.min(input.timeoutMs, 15_000),
+    });
+
     let response: Response;
     try {
       response = await fetchFn(endpoint.url, {
@@ -508,6 +523,13 @@ export async function callLLM(rawInput: CallLLMInput, ctx: CallLLMContext): Prom
     }
 
     if (!response.ok) {
+      if (
+        response.status === 401 &&
+        provider === "google" &&
+        endpoint.endpointUsed === "google-vertex-gcp"
+      ) {
+        invalidateGoogleCloudAccessToken(ctx.env.GOOGLE_SERVICE_ACCOUNT_JSON);
+      }
       const errBody = await response.text().catch(() => "");
       throw classifyHttpError(response.status, errBody, response.headers.get("retry-after"));
     }

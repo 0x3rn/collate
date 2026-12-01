@@ -343,6 +343,8 @@ export interface ModelEnvOverrides {
   LLM_MODEL_EXTRACT?: string;
   LLM_MODEL_CLASSIFY?: string;
   GEMINI_API_KEY?: string;
+  GEMINI_API_BACKEND?: string;
+  GOOGLE_SERVICE_ACCOUNT_JSON?: string;
   ANTHROPIC_API_KEY?: string;
   OPENAI_API_KEY?: string;
   DEEPSEEK_API_KEY?: string;
@@ -422,7 +424,7 @@ export function resolveModelForTask(task: AiTask, env: ModelEnvOverrides = {}): 
     return candidate;
   }
 
-  if (env.GEMINI_API_KEY?.trim()) {
+  if (env.GEMINI_API_KEY?.trim() || env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim()) {
     return PROVIDER_DEFAULT_MODELS.google[task];
   }
   if (env.ANTHROPIC_API_KEY?.trim()) {

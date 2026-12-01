@@ -34,6 +34,8 @@ interface __BaseEnv_Env {
 	USE_CLOUDFLARE_AI_GATEWAY: string;
 	GEMINI_API_BACKEND: string;
 	GOOGLE_CLOUD_PROJECT: string;
+	GOOGLE_CLOUD_LOCATION?: string;
+	GOOGLE_SERVICE_ACCOUNT_JSON?: string;
 	LLM_MODEL_DRAFT: string;
 	LLM_MODEL_VERIFY: string;
 	LLM_MODEL_EXTRACT: string;

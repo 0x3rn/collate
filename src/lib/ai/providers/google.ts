@@ -6,11 +6,16 @@ import {
   requireCloudflareGatewayCoords,
   type CloudflareGatewayEnv,
 } from "../gateway";
+import {
+  getGoogleCloudAccessToken,
+  parseGoogleServiceAccountJson,
+  type GoogleOAuthDeps,
+} from "./google-gcp-auth";
 
 export type GoogleEndpointUsed =
-  "google-vertex-express" | "google-ai-studio" | "cloudflare-ai-gateway";
+  "google-vertex-express" | "google-vertex-gcp" | "google-ai-studio" | "cloudflare-ai-gateway";
 
-export type GeminiApiBackend = "vertex-express" | "ai-studio";
+export type GeminiApiBackend = "vertex-express" | "ai-studio" | "gcp";
 
 export interface GoogleProviderEnv extends CloudflareGatewayEnv {
   GEMINI_API_KEY?: string;
@@ -18,6 +23,12 @@ export interface GoogleProviderEnv extends CloudflareGatewayEnv {
   GEMINI_API_VERSION?: string;
   GOOGLE_CLOUD_PROJECT?: string;
   GOOGLE_CLOUD_LOCATION?: string;
+  GOOGLE_SERVICE_ACCOUNT_JSON?: string;
+}
+
+export interface ResolveGoogleEndpointOptions {
+  gcpAccessToken?: string;
+  gcpProjectId?: string;
 }
 
 export interface GoogleResolvedEndpoint {
@@ -103,17 +114,55 @@ export function resolveGeminiBackend(rawBackend?: string): GeminiApiBackend {
     return "vertex-express";
   }
   if (
+    normalized === "api" ||
+    normalized === "prepay" ||
     normalized === "ai-studio" ||
     normalized === "developer" ||
     normalized === "google-ai-studio"
   ) {
     return "ai-studio";
   }
+  if (
+    normalized === "gcp" ||
+    normalized === "postpay" ||
+    normalized === "vertex-gcp" ||
+    normalized === "vertex-oauth" ||
+    normalized === "service-account"
+  ) {
+    return "gcp";
+  }
   throw new LLMError({
     code: "CONFIG_ERROR",
-    message: `Unsupported GEMINI_API_BACKEND "${rawBackend}". Use "vertex-express" (Google Cloud Gemini Platform) or "ai-studio".`,
+    message: `Unsupported GEMINI_API_BACKEND "${rawBackend}". Use "api" / "ai-studio" (prepay API key), "gcp" / "postpay" (Google Cloud Vertex AI service account), or "vertex-express".`,
     retryable: false,
   });
+}
+
+export function hasConfiguredGoogleCredentials(env: GoogleProviderEnv): boolean {
+  let backend: GeminiApiBackend;
+  try {
+    backend = resolveGeminiBackend(env.GEMINI_API_BACKEND);
+  } catch {
+    return false;
+  }
+
+  if (backend === "gcp") {
+    return Boolean(env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim());
+  }
+
+  if (env.GEMINI_API_KEY?.trim()) {
+    return true;
+  }
+
+  return (
+    backend === "ai-studio" &&
+    isCloudflareAiGatewayEnabled(env) &&
+    Boolean(
+      env.CLOUDFLARE_ACCOUNT_ID?.trim() &&
+      env.CLOUDFLARE_AI_GATEWAY_ID?.trim() &&
+      env.CLOUDFLARE_AI_GATEWAY_TOKEN?.trim()
+    )
+  );
 }
 
 function resolveVertexApiVersion(model: string, override?: string): string {
@@ -125,10 +174,79 @@ function resolveVertexApiVersion(model: string, override?: string): string {
 export function resolveGoogleEndpoint(
   model: string,
   env: GoogleProviderEnv,
-  metadata: Record<string, string>
+  metadata: Record<string, string>,
+  options: ResolveGoogleEndpointOptions = {}
 ): GoogleResolvedEndpoint {
   const backend = resolveGeminiBackend(env.GEMINI_API_BACKEND);
   const apiKey = env.GEMINI_API_KEY?.trim();
+
+  if (backend === "gcp") {
+    const rawSa = env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
+    if (!rawSa && !options.gcpAccessToken) {
+      throw new LLMError({
+        code: "CONFIG_ERROR",
+        message:
+          "GOOGLE_SERVICE_ACCOUNT_JSON is required when GEMINI_API_BACKEND is set to gcp/postpay.",
+        retryable: false,
+      });
+    }
+
+    let project = env.GOOGLE_CLOUD_PROJECT?.trim() || options.gcpProjectId?.trim();
+    if (!project && rawSa) {
+      project = parseGoogleServiceAccountJson(rawSa).projectId?.trim();
+    }
+    if (!project) {
+      throw new LLMError({
+        code: "CONFIG_ERROR",
+        message:
+          "GOOGLE_CLOUD_PROJECT (or project_id inside GOOGLE_SERVICE_ACCOUNT_JSON) is required when GEMINI_API_BACKEND is set to gcp/postpay.",
+        retryable: false,
+      });
+    }
+
+    const accessToken = options.gcpAccessToken?.trim();
+    if (!accessToken) {
+      throw new LLMError({
+        code: "CONFIG_ERROR",
+        message:
+          "GCP postpaid Vertex AI requests require a minted OAuth access token (use resolveGoogleEndpointWithAuth).",
+        retryable: false,
+      });
+    }
+
+    const apiVersion = resolveVertexApiVersion(model, env.GEMINI_API_VERSION);
+    const location = env.GOOGLE_CLOUD_LOCATION?.trim() || "global";
+
+    if (isCloudflareAiGatewayEnabled(env) && location !== "global") {
+      const { accountId, gatewayId, gatewayToken } = requireCloudflareGatewayCoords(env);
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        "cf-aig-metadata": JSON.stringify(metadata),
+        authorization: `Bearer ${accessToken}`,
+      };
+      if (gatewayToken) {
+        headers["cf-aig-authorization"] = `Bearer ${gatewayToken}`;
+      }
+      return {
+        url: `https://gateway.ai.cloudflare.com/v1/${encodeURIComponent(accountId)}/${encodeURIComponent(gatewayId)}/google-vertex-ai/${encodeURIComponent(apiVersion)}/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(location)}/publishers/google/models/${encodeURIComponent(model)}:generateContent`,
+        headers,
+        endpointUsed: "cloudflare-ai-gateway",
+      };
+    }
+
+    const host =
+      location === "global"
+        ? "aiplatform.googleapis.com"
+        : `${encodeURIComponent(location)}-aiplatform.googleapis.com`;
+    return {
+      url: `https://${host}/${encodeURIComponent(apiVersion)}/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(location)}/publishers/google/models/${encodeURIComponent(model)}:generateContent`,
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${accessToken}`,
+      },
+      endpointUsed: "google-vertex-gcp",
+    };
+  }
 
   if (backend === "vertex-express") {
     if (!apiKey) {
@@ -195,7 +313,7 @@ export function resolveGoogleEndpoint(
     };
   }
 
-  // ai-studio backend: routes through Cloudflare AI Gateway ONLY when USE_CLOUDFLARE_AI_GATEWAY=true
+  // ai-studio / api (prepay) backend: routes through Cloudflare AI Gateway ONLY when USE_CLOUDFLARE_AI_GATEWAY=true
   const apiVersion = env.GEMINI_API_VERSION?.trim() || "v1beta";
   if (isCloudflareAiGatewayEnabled(env)) {
     const { accountId, gatewayId, gatewayToken } = requireCloudflareGatewayCoords(env);
@@ -242,6 +360,37 @@ export function resolveGoogleEndpoint(
     },
     endpointUsed: "google-ai-studio",
   };
+}
+
+/**
+ * Resolves the Google Gemini endpoint and, when GEMINI_API_BACKEND is "gcp" / "postpay",
+ * obtains a cached Google Cloud OAuth2 access token from GOOGLE_SERVICE_ACCOUNT_JSON.
+ */
+export async function resolveGoogleEndpointWithAuth(
+  model: string,
+  env: GoogleProviderEnv,
+  metadata: Record<string, string>,
+  deps: GoogleOAuthDeps = {}
+): Promise<GoogleResolvedEndpoint> {
+  const backend = resolveGeminiBackend(env.GEMINI_API_BACKEND);
+  if (backend === "gcp") {
+    const rawSa = env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
+    if (!rawSa) {
+      throw new LLMError({
+        code: "CONFIG_ERROR",
+        message:
+          "GOOGLE_SERVICE_ACCOUNT_JSON is required when GEMINI_API_BACKEND is set to gcp/postpay.",
+        retryable: false,
+      });
+    }
+    const token = await getGoogleCloudAccessToken(rawSa, deps);
+    return resolveGoogleEndpoint(model, env, metadata, {
+      gcpAccessToken: token.accessToken,
+      gcpProjectId: token.projectId,
+    });
+  }
+
+  return resolveGoogleEndpoint(model, env, metadata);
 }
 
 function isGoogleThinkingModel(model?: string): boolean {

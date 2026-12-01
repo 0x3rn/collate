@@ -38,11 +38,18 @@ export class LLMError extends Error {
  */
 export function sanitizeErrorMessage(raw: string): string {
   const redacted = raw
+    .replace(
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+      "[REDACTED_PRIVATE_KEY]"
+    )
+    .replace(/"private_key"\s*:\s*"(?:\\.|[^"])*"/gi, '"private_key": "[REDACTED]"')
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, "[REDACTED_GOOGLE_TOKEN]")
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[REDACTED_ANTHROPIC_KEY]")
     .replace(/\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g, "[REDACTED_API_KEY]")
     .replace(/\bAIza[A-Za-z0-9_-]{20,}/g, "[REDACTED_GOOGLE_KEY]")
     .replace(/\bAQ\.[A-Za-z0-9_-]{16,}/g, "[REDACTED_GOOGLE_KEY]")
     .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED_TOKEN]")
+    .replace(/\b(assertion)=[A-Za-z0-9._~+/-]+/gi, "$1=[REDACTED]")
     .replace(/x-api-key\s*[:=]\s*[^\s,;]+/gi, "x-api-key: [REDACTED]")
     .replace(/x-goog-api-key\s*[:=]\s*[^\s,;]+/gi, "x-goog-api-key: [REDACTED]")
     .replace(/([?&]key=)[^&\s"']+/gi, "$1[REDACTED]");

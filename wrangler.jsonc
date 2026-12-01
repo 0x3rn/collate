@@ -33,7 +33,11 @@
     "SCHOLARLY_CONTACT_EMAIL": "support@collateresearch.app",
     "NEXT_PUBLIC_TURNSTILE_SITE_KEY": "0x4AAAAAAGTFM7aEpZKIqjNc",
     "NEXT_PUBLIC_GA_MEASUREMENT_ID": "G-G788RL6915",
-    "GEMINI_API_BACKEND": "vertex-express",
+    // Gemini billing backend toggle (switch between prepay API key and postpaid GCP Vertex AI in one line):
+    //   "gcp"            -> Google Cloud Vertex AI postpaid via Service Account OAuth (requires secret GOOGLE_SERVICE_ACCOUNT_JSON + GOOGLE_CLOUD_PROJECT)
+    //   "api"            -> Google AI Studio prepaid API key (requires secret GEMINI_API_KEY)
+    //   "vertex-express" -> Vertex AI Express API key (requires secret GEMINI_API_KEY + GOOGLE_CLOUD_PROJECT)
+    "GEMINI_API_BACKEND": "gcp",
     "GOOGLE_CLOUD_PROJECT": "545937744162",
     // Each LLM_MODEL_* accepts any mix of Google (gemini-4-neon, gemini-4-hydrogen, gemini-4-argon, gemini-4-carbon, gemini-3.8-flash, gemini-3.7-flash, gemini-3.5-flash-lite),
     // DeepSeek (deepseek-flash, deepseek-v4-pro), OpenAI (gpt-6.1-sol, gpt-6-luna, gpt-5.4), or Anthropic (claude-sonnet-5-5, claude-haiku-5-5).
