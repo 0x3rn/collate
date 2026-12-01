@@ -47,7 +47,7 @@ describe("AI model config, provider routing, and pricing", () => {
   it("defaults tasks to Google Gemini, supports provider-key fallback, and honors mixed env overrides", () => {
     expect(resolveModelForTask("draft")).toBe("gemini-4-neon");
     expect(resolveModelForTask("verify")).toBe("gemini-4-hydrogen");
-    expect(resolveModelForTask("extract")).toBe("gemini-3.5-flash-lite");
+    expect(resolveModelForTask("extract")).toBe("gemini-4-hydrogen");
     expect(resolveModelForTask("classify")).toBe("gemini-4-hydrogen");
 
     // Anthropic-only env falls back cleanly to Claude 5.5 defaults
@@ -1041,9 +1041,9 @@ describe("callLLM integration with D1 jobs_log (Google Gemini + Anthropic Claude
 
     expect(deepSeekBody).toMatchObject({
       model: "deepseek-v4-pro",
-      max_tokens: 3000 + 8192,
+      max_tokens: 3000 + 16384,
       thinking: { type: "enabled" },
-      reasoning_effort: "high",
+      reasoning_effort: "medium",
     });
     expect(deepSeekBody.temperature).toBeUndefined();
 
@@ -1056,9 +1056,9 @@ describe("callLLM integration with D1 jobs_log (Google Gemini + Anthropic Claude
     });
     expect(deepSeekFlashBody).toMatchObject({
       model: "deepseek-flash",
-      max_tokens: 1200 + 8192,
+      max_tokens: 1200 + 4096,
       thinking: { type: "enabled" },
-      reasoning_effort: "high",
+      reasoning_effort: "low",
     });
     expect(deepSeekFlashBody.temperature).toBeUndefined();
     expect(verify.text).toBe("Final verified conclusion from DeepSeek.");

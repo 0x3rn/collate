@@ -18,6 +18,9 @@ function classifyWebSourceType(url: string): SourceType {
   }
 }
 
+const NON_PERSON_PIPE_SUFFIX_RE =
+  /\b(academic|press|journal|journals|core|direct|online|nature|portfolio|central|scholar|library|society|university|institute|institutes|publishers?|publishing|media|health|organization|organisation|researchgate|academia|elsevier|springer|wiley|oxford|cambridge|pubmed|sciencedirect|frontiers|hindawi|taylor|francis|sage|mdpi|biorxiv|medrxiv|arxiv|ssrn|wikipedia|britannica|news|today|review|reports?|clinic|hospital|ministry|government|bank|commission|council|foundation|network|open\s+access)\b/i;
+
 function normalizeWebCandidate(item: {
   url: string;
   title: string;
@@ -47,14 +50,21 @@ function normalizeWebCandidate(item: {
     sourceType = "preprint";
   }
 
-  // Extract trailing author from Academia.edu / ResearchGate page titles ("An AVO analysis project | D. Lumley")
+  // Extract trailing author from Academia.edu / ResearchGate page titles ("An AVO analysis project | D. Lumley"),
+  // while routing known publisher/platform suffixes ("... | Oxford Academic") to publisher instead of authors.
   const authors: string[] = [];
+  let publisher: string | null = null;
   const pipeAuthorMatch = title.match(
     /^(.{12,}?)\s*\|\s*([A-Z](?:\.[A-Z]?\.?\s+|\w+\s+)[A-Z][a-zA-Z'-]{1,25})$/
   );
   if (pipeAuthorMatch?.[1] && pipeAuthorMatch[2]) {
     title = pipeAuthorMatch[1].trim();
-    authors.push(pipeAuthorMatch[2].trim());
+    const trailing = pipeAuthorMatch[2].trim();
+    if (NON_PERSON_PIPE_SUFFIX_RE.test(trailing)) {
+      publisher = trailing;
+    } else {
+      authors.push(trailing);
+    }
   }
 
   return {
@@ -63,7 +73,7 @@ function normalizeWebCandidate(item: {
     title,
     authors,
     year: parseSafeYear(item.published),
-    publisher: null,
+    publisher,
     venue: null,
     sourceType,
     connectorName: item.connectorName,

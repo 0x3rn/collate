@@ -203,6 +203,13 @@ describe("Pillar 1 — Citation parsing, title cleaning, connectors, and retriev
                 content: "AVO reservoir evaluation",
                 published_date: "2019-06-01",
               },
+              {
+                url: "https://academic.oup.com/toxsci/article/12345",
+                title:
+                  "Quantifying liver-toxic responses in ethanol-exposed rats | Oxford Academic",
+                content: "Oxidative stress responses",
+                published_date: "2023-05-01",
+              },
             ],
           }),
           { status: 200 }
@@ -217,11 +224,14 @@ describe("Pillar 1 — Citation parsing, title cleaning, connectors, and retriev
       now: new Date("2026-01-01T00:00:00Z"),
     });
 
-    expect(results).toHaveLength(2);
+    expect(results).toHaveLength(3);
     expect(results[0]?.url).toBe("https://arxiv.org/abs/2402.12345");
     expect(results[0]?.openAccessPdfUrl).toBe("https://arxiv.org/pdf/2402.12345");
     expect(results[1]?.title).toBe("An amplitude versus offset analysis project");
     expect(results[1]?.authors).toEqual(["D. Lumley"]);
+    expect(results[2]?.title).toBe("Quantifying liver-toxic responses in ethanol-exposed rats");
+    expect(results[2]?.authors).toEqual([]);
+    expect(results[2]?.publisher).toBe("Oxford Academic");
   });
 
   it("penalizes authorless Academia.edu/ResearchGate scrapes and splits glued topic terms in query planner", () => {
@@ -521,5 +531,53 @@ describe("Pillar 1 — Citation parsing, title cleaning, connectors, and retriev
 
     expect(passages[0]?.sourceId).not.toBe("src_rel_1");
     d1Ctx.close();
+  });
+
+  it("merges adjacent [@a][@b] and [@a] [@b] citation groups cleanly without )( artifacts", () => {
+    const reg = new Map([
+      [
+        "navarro2024",
+        {
+          id: "1",
+          type: "article-journal" as const,
+          title: "Resveratrol reduces ethanol oxidative stress",
+          author: [{ family: "Navarro-Cruz", given: "A. R." }],
+          issued: { "date-parts": [[2024]] },
+        },
+      ],
+      [
+        "abouseif2014",
+        {
+          id: "2",
+          type: "article-journal" as const,
+          title: "Pumpkin oil against alcohol hepatotoxicity",
+          author: [{ family: "Abou-Seif", given: "H. S." }],
+          issued: { "date-parts": [[2014]] },
+        },
+      ],
+      [
+        "solomon2025",
+        {
+          id: "3",
+          type: "article-journal" as const,
+          title: "Acetaminophen nephrotoxicity in Wistar rats",
+          author: [{ family: "Solomon", given: "A. Y." }],
+          issued: { "date-parts": [[2025]] },
+        },
+      ],
+    ]);
+
+    const rendered = renderDraftWithCitations({
+      draftText:
+        "Plant compounds reduced lipid peroxidation [@navarro2024][@abouseif2014][@solomon2025]. Similar shifts occurred [@abouseif2014] [@solomon2025] [@abouseif2014].",
+      registry: reg,
+      style: "harvard",
+    });
+
+    expect(rendered.renderedText).toBe(
+      "Plant compounds reduced lipid peroxidation (Navarro-Cruz 2024; Abou-Seif 2014; Solomon 2025). Similar shifts occurred (Abou-Seif 2014; Solomon 2025)."
+    );
+    expect(rendered.renderedText).not.toContain(")(");
+    expect(rendered.bibliography).toHaveLength(3);
   });
 });

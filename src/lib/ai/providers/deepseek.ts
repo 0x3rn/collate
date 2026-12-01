@@ -24,8 +24,11 @@ export interface DeepSeekMessageInput {
   content: string;
 }
 
+export type DeepSeekThinkingLevel = "LOW" | "MEDIUM" | "HIGH";
+
 export interface DeepSeekRequestInput {
   task?: AiTask;
+  thinkingLevel?: DeepSeekThinkingLevel;
   system?: string;
   messages: DeepSeekMessageInput[];
   maxTokens: number;
@@ -74,7 +77,8 @@ const DeepSeekResponseSchema = z.object({
 
 const DEEPSEEK_REASONING_MODEL_PATTERN = /(?:reasoner|flash|v4|chat|(?:-|_)r1(?:$|-))/i;
 
-export const DEEPSEEK_THINKING_TOKEN_HEADROOM = 8192;
+export const DEEPSEEK_THINKING_TOKEN_HEADROOM = 16384;
+export const DEEPSEEK_LOW_THINKING_HEADROOM = 4096;
 
 export function isDeepSeekReasoningModel(model: string): boolean {
   return DEEPSEEK_REASONING_MODEL_PATTERN.test(model.trim());
@@ -148,10 +152,18 @@ export function buildDeepSeekRequestBody(
   }
 
   const reasoningEnabled = isDeepSeekReasoningModel(model);
+  const effort: "low" | "medium" | "high" = input.thinkingLevel
+    ? (input.thinkingLevel.toLowerCase() as "low" | "medium" | "high")
+    : input.task === "extract" || input.task === "classify"
+      ? "low"
+      : "medium";
   // DeepSeek counts internal reasoning_content tokens inside max_tokens.
-  // Keep HIGH reasoning effort with +8,192 headroom so deep reasoning never starves output.
+  // Use medium effort + 16,384 headroom for drafting/verification (and low + 4,096 for extraction)
+  // so long-section reasoning never exhausts max_tokens and starves the actual text output.
+  const headroom =
+    effort === "low" ? DEEPSEEK_LOW_THINKING_HEADROOM : DEEPSEEK_THINKING_TOKEN_HEADROOM;
   const effectiveMaxTokens = reasoningEnabled
-    ? Math.min(65536, input.maxTokens + DEEPSEEK_THINKING_TOKEN_HEADROOM)
+    ? Math.min(65536, input.maxTokens + headroom)
     : input.maxTokens;
 
   const body: Record<string, unknown> = {
@@ -162,7 +174,7 @@ export function buildDeepSeekRequestBody(
 
   if (reasoningEnabled) {
     body.thinking = { type: "enabled" };
-    body.reasoning_effort = "high";
+    body.reasoning_effort = effort;
   } else {
     body.temperature = input.temperature;
   }

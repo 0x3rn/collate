@@ -394,8 +394,13 @@ export function cleanDraftedSectionProse(prose: string, sectionHeading: string):
  */
 export function buildChapterRoleContract(params: {
   chapterType?: ChapterType | null;
+  chapterNumber?: number;
   chapterTitle: string;
   sectionHeading: string;
+  sectionOrderIndex?: number;
+  wordBudget?: number;
+  useChapters?: boolean;
+  chapterSectionHeadings?: string[];
   studyArchetype?: StudyArchetype | null;
   topic?: string;
   field?: string | null;
@@ -412,19 +417,42 @@ export function buildChapterRoleContract(params: {
 
   const inferredRole: string =
     params.chapterType ??
-    (/\b(methodolog|materials?\s+and\s+methods?)\b/i.test(params.chapterTitle)
-      ? "methodology"
-      : /\b(results?|findings?|data\s+presentation)\b/i.test(params.chapterTitle)
-        ? "results"
-        : /\bdiscussion\b/i.test(params.chapterTitle)
-          ? "discussion"
-          : /\b(conclusion|summary|recommend)\b/i.test(params.chapterTitle)
-            ? "conclusion"
-            : "general");
+    (/\b(literature\s+review|theoretical\s+framework|conceptual\s+framework)\b/i.test(
+      params.chapterTitle
+    )
+      ? "literature_review"
+      : /\b(methodolog|materials?\s+and\s+methods?)\b/i.test(params.chapterTitle)
+        ? "methodology"
+        : /\b(results?|findings?|data\s+presentation)\b/i.test(params.chapterTitle)
+          ? "results"
+          : /\bdiscussion\b/i.test(params.chapterTitle)
+            ? "discussion"
+            : /\b(conclusion|summary|recommend)\b/i.test(params.chapterTitle)
+              ? "conclusion"
+              : "general");
 
   const lines: string[] = [];
 
-  if (inferredRole === "methodology") {
+  if (inferredRole === "literature_review" || inferredRole === "theoretical_framework") {
+    lines.push(
+      "CHAPTER ROLE CONTRACT (LITERATURE REVIEW — STEP-BY-STEP THEMATIC DEPTH): Teach the specific subject matter of this section clearly and systematically from the verified literature (defining key properties, biological/physical/theoretical mechanisms, evidence, and debates). Synthesise scholars analytically around themes rather than writing disconnected one-study-per-paragraph summaries."
+    );
+    const isBriefSummaryHeading = /\b(summary|gap|conclusion|overview\s+of\s+chapter)\b/i.test(
+      params.sectionHeading
+    );
+    if (
+      (params.useChapters ?? true) &&
+      (params.wordBudget ?? 0) >= 550 &&
+      !isBriefSummaryHeading &&
+      params.chapterNumber &&
+      params.sectionOrderIndex
+    ) {
+      const prefix = `${params.chapterNumber}.${params.sectionOrderIndex}`;
+      lines.push(
+        `SUB-SUBHEADING HIERARCHY: Break this substantial section cleanly into 2 to 4 descriptive Markdown H3 sub-subheadings numbered '### ${prefix}.1 ...', '### ${prefix}.2 ...', etc., walking the reader step-by-step through distinct logical facets of "${params.sectionHeading}" (for example: botanical/structural profile, active mechanisms, properties, or comparative evidence) instead of one long unbroken wall of paragraphs.`
+      );
+    }
+  } else if (inferredRole === "methodology") {
     lines.push(
       "CHAPTER ROLE CONTRACT (METHODOLOGY — COMPLETED STUDY): Write strictly in completed-study past tense ('were obtained', 'were randomly divided', 'was administered', 'were analysed'), NEVER future proposal tense ('will be collected', 'shall be administered'). Explain the concrete step-by-step workflow clearly so a reader can understand how the study was carried out. Never fabricate specific numerical protocol details (exact sample counts, doses, reagent weights, durations, temperatures, or software versions) that are not present in the topic, author notes, or verified passages; where exact bench parameters were not supplied, describe the standard established procedure cleanly without inventing numbers."
     );
@@ -441,6 +469,28 @@ export function buildChapterRoleContract(params: {
     lines.push(
       "CHAPTER ROLE CONTRACT (RESULTS — CLEAR, DIRECT, EDUCATIVE): Present observed findings clearly and directly in past tense so the reader immediately grasps what changed across groups or conditions and what it means. Present each verified table ONCE in the most fitting subsection—NEVER repeat the same table across multiple subsections. Never pool metrics that have different units (for example nmol/L and U/mL), never treat raw CSV row counts as biological sample size unless explicitly labelled as sample size, and NEVER refer to the study data as a 'user-supplied dataset' or 'uploaded CSV' in the prose (refer to it naturally as 'the experimental data' or 'the study findings'). Avoid unnecessary statistical padding when straightforward group comparisons communicate the result clearly."
     );
+
+    const siblings = params.chapterSectionHeadings ?? [];
+    const hasDedicatedFindingsSibling = siblings.some(
+      (h) =>
+        h.trim().toLowerCase() !== params.sectionHeading.trim().toLowerCase() &&
+        /\b(primary|parameter|marker|findings|outcome|breakdown|table)\b/i.test(h)
+    );
+    const isOverviewSection =
+      (params.sectionOrderIndex === 1 || siblings.length >= 2) &&
+      /\b(overview|summary|introduction|preliminary)\b/i.test(params.sectionHeading);
+    const isComparativeSection =
+      /\b(comparative|comparison|cross[- ]group|synthesis|pattern)\b/i.test(params.sectionHeading);
+
+    if (isOverviewSection && hasDedicatedFindingsSibling) {
+      lines.push(
+        "RESULTS SUBSECTION ROLE (CONCISE OVERVIEW): Give a crisp, high-level orientation to the experimental observations (parameters evaluated, group structure, and overarching directional trend). Leave the full Markdown result tables and exhaustive group-by-group numerical walkthrough for the dedicated parameter-findings subsection that follows so the two subsections never repeat each other."
+      );
+    } else if (isComparativeSection && hasDedicatedFindingsSibling) {
+      lines.push(
+        "RESULTS SUBSECTION ROLE (COMPARATIVE SYNTHESIS — ZERO RE-RECITATION): Do NOT re-print the results tables and do NOT re-walk through every single individual group mean already presented in the parameter-findings subsection. Focus strictly on cross-parameter relationships (e.g., inverse movement between damage and defence markers), dose/condition gradients, recovery completeness vs. control, and variability patterns, referencing table numbers concisely."
+      );
+    }
   } else if (inferredRole === "discussion") {
     lines.push(
       "CHAPTER ROLE CONTRACT (DISCUSSION): Interpret the actual findings from the Results section against prior published literature, explaining the mechanisms and practical implications behind agreements or discrepancies without re-printing full results tables."
@@ -450,6 +500,10 @@ export function buildChapterRoleContract(params: {
       "CHAPTER ROLE CONTRACT (CONCLUSION & RECOMMENDATIONS — ZERO REPETITION): Keep each subsection strictly focused on its distinct job without repeating the same points across subsections. 'Discussion of findings' compares outcomes against prior studies; 'Summary' concisely recaps the study arc; 'Conclusion' gives direct answers to the study objectives; 'Recommendations' states concrete, actionable next steps grounded in the findings."
     );
   }
+
+  lines.push(
+    "NATURAL HUMAN ACADEMIC VOICE (ALL WORK TYPES — LITERATURE & EXPERIMENTAL): Write like an attentive human scholar, never like a template. Avoid stock AI phrasing and mechanical openers ('In today's rapidly evolving', 'It is worth noting that', 'It is imperative', 'delve into', 'tapestry', 'testament to', 'pivotal role', 'multifaceted', 'comprehensive overview', 'underscores the importance', 'sheds light on', 'a plethora of', 'in light of the foregoing'). Vary sentence length naturally (mix crisp 12-18 word sentences with balanced analytical sentences) and vary paragraph transitions—never open consecutive paragraphs with 'Furthermore,', 'Moreover,', 'Additionally,', 'Notably,', or 'Crucially,'. In literature reviews and theoretical sections, weave scholars into direct analytical comparison (showing where studies agree, diverge, or leave questions open) rather than listing one author summary per paragraph, and omit empty meta-signposting like 'This section has explored...'."
+  );
 
   lines.push(
     "ABBREVIATION DISCIPLINE: Only introduce an abbreviation when the full term appears 3 or more times in this section or is universally standard in the discipline (e.g., WHO, DNA, MDA, CAT, SOD, AVO, AI). Write terms that appear only once or twice in full—do NOT coin unnecessary one-off acronyms. Define each new abbreviation once at first mention, then use it consistently without re-expanding it."
@@ -479,6 +533,9 @@ export async function draftAndVerifySection(
     useChapters?: boolean;
     isExperimental?: boolean;
     chapterType?: ChapterType | null;
+    chapterNumber?: number;
+    sectionOrderIndex?: number;
+    chapterSectionHeadings?: string[];
     studyArchetype?: StudyArchetype | null;
     writingComplexity?: WritingComplexity | null;
     field?: string | null;
@@ -667,8 +724,13 @@ export async function draftAndVerifySection(
     ? []
     : buildChapterRoleContract({
         chapterType: input.chapterType,
+        chapterNumber: input.chapterNumber,
         chapterTitle: input.chapterTitle,
         sectionHeading: input.sectionHeading,
+        sectionOrderIndex: input.sectionOrderIndex,
+        wordBudget: input.wordBudget,
+        useChapters: input.useChapters,
+        chapterSectionHeadings: input.chapterSectionHeadings,
         studyArchetype: input.studyArchetype,
         topic: input.topic,
         field: input.field,
@@ -716,7 +778,8 @@ export async function draftAndVerifySection(
     .filter(Boolean)
     .join("\n\n");
 
-  const sectionMaxTokens = Math.min(8000, Math.max(1200, Math.round(input.wordBudget * 2.2)));
+  const sectionMaxTokens = Math.min(10000, Math.max(1400, Math.round(input.wordBudget * 2.8)));
+  const sectionTimeoutMs = input.wordBudget >= 700 ? 240_000 : 150_000;
   const draftThinkingLevel = isSurgicalRevision ? ("LOW" as const) : undefined;
 
   const initialRes = await callLLM(
@@ -729,6 +792,7 @@ export async function draftAndVerifySection(
       messages: [{ role: "user", content: baseUserPrompt }],
       maxTokens: sectionMaxTokens,
       temperature: 0.25,
+      timeoutMs: sectionTimeoutMs,
       ...(draftThinkingLevel ? { thinkingLevel: draftThinkingLevel } : {}),
       spendCapUsd: input.spendCapUsd,
     },
@@ -837,7 +901,7 @@ export async function draftAndVerifySection(
         system:
           "You are a strict academic fact-checker. Flag fabricated or contradicted claims as unsupported, while allowing accurate academic synthesis backed by the passage.",
         messages: [{ role: "user", content: verifyPrompt }],
-        maxTokens: 1600,
+        maxTokens: Math.min(4096, Math.max(1600, traceableClaims.length * 140)),
         temperature: 0.0,
         spendCapUsd: input.spendCapUsd,
       },
@@ -914,6 +978,7 @@ export async function draftAndVerifySection(
         messages: [{ role: "user", content: rewritePrompt }],
         maxTokens: sectionMaxTokens,
         temperature: 0.2,
+        timeoutMs: sectionTimeoutMs,
         thinkingLevel: "LOW",
         spendCapUsd: input.spendCapUsd,
       },
@@ -1003,6 +1068,7 @@ export async function enforceChapterLengthBand(
         ],
         maxTokens: 8000,
         temperature: 0.2,
+        timeoutMs: 240_000,
         spendCapUsd: params.spendCapUsd,
       },
       llmCtx
@@ -1148,7 +1214,7 @@ export async function generateDocumentAbstract(
         workflowId: params.workflowId,
         projectId: params.projectId,
         step: "document_abstract",
-        task: "extract",
+        task: "draft",
         thinkingLevel: "LOW",
         system: [
           "You are an academic editor writing the final Abstract for a completed manuscript.",
@@ -1158,7 +1224,7 @@ export async function generateDocumentAbstract(
           "2. Methodology or analytical approach (in past tense).",
           "3. Principal findings (preserving exact verified trends and key numbers from the summaries without inventing any new figures).",
           "4. Main conclusion and practical significance.",
-          "STRICT RULES: Write as a unified narrative abstract—NEVER say 'Chapter 1 introduces...', 'Chapter 2 reviews...', 'this excerpt', or 'the provided text'. Do not include citations, markdown headings, bullet lists, or em-dashes.",
+          "STRICT RULES: Write as a unified narrative abstract—NEVER say 'Chapter 1 introduces...', 'Chapter 2 reviews...', 'this excerpt', or 'the provided text'. Keep standard scientific symbols and units intact (e.g. 7.03 ± 0.49 nmol/L, U/L, U/mL, p < 0.05)—NEVER spell out symbols or units in words such as 'plus or minus' or 'nanomoles per litre'. Do not include citations, markdown headings, bullet lists, or em-dashes.",
           'Return ONLY JSON: { "abstract": "..." }.',
         ].join("\n"),
         messages: [

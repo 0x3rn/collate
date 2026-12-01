@@ -1,8 +1,10 @@
 import {
   AlignmentType,
+  BorderStyle,
   Document,
   Footer,
   HeadingLevel,
+  HeightRule,
   ImageRun,
   Packer,
   PageBreak,
@@ -12,6 +14,7 @@ import {
   TableCell,
   TableRow,
   TextRun,
+  VerticalAlign,
   WidthType,
 } from "docx";
 import { parseMarkdownToBlocks } from "@/lib/writing/editor-blocks";
@@ -311,6 +314,7 @@ export async function buildThesisDocx(
     run: { color: headingColorHex(doc.formatting.headingColor), font, bold: true },
   };
 
+  const pageSpec = getPageSizeSpec(doc.formatting.pageSize);
   const children: Array<Paragraph | Table> = [];
   const fm = doc.formatting.frontMatter;
   const cover = doc.formatting.cover;
@@ -318,10 +322,45 @@ export async function buildThesisDocx(
 
   if (includeFrontMatter && fm.coverPage) {
     const layout = buildUniversityCoverLayout(doc);
-    children.push(
+    // Distribute the 5 formal university cover blocks evenly across the full printable page height
+    // (top margin to bottom margin) using a borderless full-page layout table so Word, LibreOffice,
+    // and Google Docs never leave awkward blank space underneath the title page.
+    const usableHeightTwips = Math.max(9600, pageSpec.docxHeightTwips - marginTwips * 2 - 640);
+    const noBorder = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" } as const;
+    const invisibleCellBorders = {
+      top: noBorder,
+      bottom: noBorder,
+      left: noBorder,
+      right: noBorder,
+    };
+
+    const makeCoverRow = (
+      ratio: number,
+      verticalAlign:
+        typeof VerticalAlign.TOP | typeof VerticalAlign.CENTER | typeof VerticalAlign.BOTTOM,
+      paragraphs: Paragraph[]
+    ) =>
+      new TableRow({
+        cantSplit: true,
+        height: {
+          value: Math.round(usableHeightTwips * ratio),
+          rule: HeightRule.ATLEAST,
+        },
+        children: [
+          new TableCell({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            verticalAlign,
+            borders: invisibleCellBorders,
+            margins: { top: 60, bottom: 60, left: 120, right: 120 },
+            children: paragraphs,
+          }),
+        ],
+      });
+
+    const titleParagraphs = [
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { before: 400, after: 700, line: 340 },
+        spacing: { before: 80, after: 80, line: 340 },
         children: [
           new TextRun({
             text: layout.titleUpper,
@@ -331,9 +370,12 @@ export async function buildThesisDocx(
           }),
         ],
       }),
+    ];
+
+    const authorParagraphs: Paragraph[] = [
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { before: 200, after: 140 },
+        spacing: { after: 140 },
         children: [
           new TextRun({
             text: "BY",
@@ -345,7 +387,7 @@ export async function buildThesisDocx(
       }),
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { after: layout.matricNumber ? 80 : 600 },
+        spacing: { after: layout.matricNumber ? 100 : 0 },
         children: [
           new TextRun({
             text: layout.authorName.toUpperCase(),
@@ -354,14 +396,13 @@ export async function buildThesisDocx(
             size: sizeHalfPt + 2,
           }),
         ],
-      })
-    );
-
+      }),
+    ];
     if (layout.matricNumber) {
-      children.push(
+      authorParagraphs.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
-          spacing: { after: 600 },
+          spacing: { after: 0 },
           children: [
             new TextRun({
               text: layout.matricNumber,
@@ -374,10 +415,10 @@ export async function buildThesisDocx(
       );
     }
 
-    children.push(
+    const statementParagraphs = [
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { before: 200, after: 600, line: 340 },
+        spacing: { line: 360 },
         children: [
           new TextRun({
             text: layout.submissionStatement,
@@ -385,32 +426,32 @@ export async function buildThesisDocx(
             size: sizeHalfPt,
           }),
         ],
-      })
-    );
+      }),
+    ];
 
+    const institutionParagraphs: Paragraph[] = [];
     if (layout.departmentLine) {
-      children.push(
+      institutionParagraphs.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
-          spacing: { after: 80 },
+          spacing: { after: 100 },
           children: [new TextRun({ text: layout.departmentLine, font, size: sizeHalfPt })],
         })
       );
     }
     if (layout.facultyLine) {
-      children.push(
+      institutionParagraphs.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
-          spacing: { after: 80 },
+          spacing: { after: 100 },
           children: [new TextRun({ text: layout.facultyLine, font, size: sizeHalfPt })],
         })
       );
     }
-
-    children.push(
+    institutionParagraphs.push(
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { after: 600 },
+        spacing: { after: 0 },
         children: [
           new TextRun({
             text: layout.institutionLine.toUpperCase(),
@@ -422,20 +463,20 @@ export async function buildThesisDocx(
       })
     );
 
+    const footerParagraphs: Paragraph[] = [];
     if (layout.supervisorLine) {
-      children.push(
+      footerParagraphs.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
-          spacing: { after: 140 },
+          spacing: { after: 180 },
           children: [new TextRun({ text: layout.supervisorLine, font, size: sizeHalfPt })],
         })
       );
     }
-
-    children.push(
+    footerParagraphs.push(
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { before: 160, after: 200 },
+        spacing: { after: 0 },
         children: [
           new TextRun({
             text: layout.submissionDate.toUpperCase(),
@@ -444,8 +485,32 @@ export async function buildThesisDocx(
             size: sizeHalfPt,
           }),
         ],
+      })
+    );
+
+    children.push(
+      new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        borders: {
+          top: noBorder,
+          bottom: noBorder,
+          left: noBorder,
+          right: noBorder,
+          insideHorizontal: noBorder,
+          insideVertical: noBorder,
+        },
+        rows: [
+          makeCoverRow(0.24, VerticalAlign.TOP, titleParagraphs),
+          makeCoverRow(0.18, VerticalAlign.CENTER, authorParagraphs),
+          makeCoverRow(0.24, VerticalAlign.CENTER, statementParagraphs),
+          makeCoverRow(0.18, VerticalAlign.CENTER, institutionParagraphs),
+          makeCoverRow(0.16, VerticalAlign.BOTTOM, footerParagraphs),
+        ],
       }),
-      new Paragraph({ children: [new PageBreak()] })
+      new Paragraph({
+        spacing: { before: 0, after: 0, line: 20 },
+        children: [new PageBreak()],
+      })
     );
   }
 
@@ -694,7 +759,6 @@ export async function buildThesisDocx(
     }
   }
 
-  const pageSpec = getPageSizeSpec(doc.formatting.pageSize);
   const wordDoc = new Document({
     styles: {
       default: {

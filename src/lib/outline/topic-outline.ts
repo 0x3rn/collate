@@ -125,6 +125,42 @@ function buildDeterministicTopicFallback(input: TopicOutlineInput): ProjectOutli
   });
 }
 
+const GENERIC_LITERATURE_HEADING_RE =
+  /^(?:conceptual|theoretical|mechanistic|biological|general|contextual|empirical|scholarly)\s+(?:overview|clarification|background|foundations?|framework|review|context|perspectives?|synthesis|summary)$|^(?:mechanistic\s+and\s+biological\s+background|conceptual\s+and\s+theoretical\s+(?:overview|framework|foundations?)|overview\s+of\s+(?:key\s+)?concepts?|background\s+of\s+(?:the\s+)?(?:study|literature)|review\s+of\s+(?:related\s+)?literature|general\s+literature\s+review|introduction\s+to\s+the\s+literature)$/i;
+
+const CLOSING_LITERATURE_SECTION_RE =
+  /\b(empirical\s+stud|prior\s+stud|related\s+stud|summary\s+of\s+(?:the\s+)?literature|research\s+gap|synthesis\s+of\s+(?:literature|gaps?)|literature\s+gap|chapter\s+summary)\b/i;
+
+/**
+ * Flags lazy generic Literature Review bucket headings (e.g. "Conceptual overview",
+ * "Mechanistic and biological background") so the outline generator retries with
+ * concrete topic-decomposed domain headings.
+ */
+export function detectGenericLiteratureHeadings(
+  units: Array<{ title: string; chapterType: ChapterType; sections: string[] }>
+): string[] {
+  const flagged: string[] = [];
+  for (const unit of units) {
+    if (unit.chapterType !== "literature_review") continue;
+    const genericInUnit = unit.sections.filter((sec) =>
+      GENERIC_LITERATURE_HEADING_RE.test(sec.trim())
+    );
+    flagged.push(...genericInUnit);
+
+    const substantiveTopicSections = unit.sections.filter(
+      (sec) =>
+        !GENERIC_LITERATURE_HEADING_RE.test(sec.trim()) &&
+        !CLOSING_LITERATURE_SECTION_RE.test(sec.trim())
+    );
+    if (substantiveTopicSections.length < 2 && unit.sections.length >= 3) {
+      flagged.push(
+        `Insufficient topic-specific sections in "${unit.title}" (only ${substantiveTopicSections.length} substantive domain heading(s))`
+      );
+    }
+  }
+  return Array.from(new Set(flagged));
+}
+
 function buildPlanFromValidatedUnits(
   input: TopicOutlineInput,
   units: Array<{
@@ -172,7 +208,8 @@ function buildPlanFromValidatedUnits(
       wordBudget,
       sections: distributeWordsAcrossSections(
         item.sections.length > 0 ? item.sections : ["Overview and context", "Core analysis"],
-        wordBudget
+        wordBudget,
+        { chapterType: item.chapterType }
       ),
     };
   });
@@ -265,31 +302,39 @@ export function buildTopicOutlinePrompts(input: TopicOutlineInput): {
       ? [
           "STUDY ARCHETYPE: LABORATORY / BIOMEDICAL EXPERIMENT.",
           "- Title the methodology unit 'Materials and Methods' (NOT social-science survey methodology).",
-          "- Include concrete lab subsections (Materials/reagents/equipment, Collection & preparation of test materials/extracts, Experimental design & animal/sample grouping, Experimental protocol & sample collection, Analytical/assay procedures, Statistical analysis & ethics).",
+          "- Tailor every Methodology subsection heading directly to the exact organism/model, test substances/extracts, and assays implied by the topic (e.g. 'Animal model and acclimatisation', 'Procurement and preparation of <test agent>', 'Collection and preparation of <plant/drug extract>', 'Experimental design and grouping', 'Biochemical assay procedures', 'Statistical analysis and ethical considerations') — avoid generic boilerplate like 'Collection and preparation of test materials'.",
           "- NEVER include survey headings like 'Population and sampling strategy', 'Questionnaires', 'Data collection instruments', or 'Validity and reliability'.",
-          "- Keep Results focused on actual experimental parameters/markers with 3 clean subsections (do NOT create a separate generic 'Tables and figures' subsection).",
+          "- Keep Results focused on actual experimental parameters/markers with 3 clean subsections (do NOT create a separate generic 'Tables and figures' subsection), anchored strictly to the outcome domain stated in the topic (e.g. 'Overview of experimental observations', 'Primary oxidative stress marker findings', 'Comparative analysis across experimental groups') — NEVER invent unmentioned measurements such as 'body weight', 'organ weights', 'histopathology', or extra biomarkers not named in the topic, because the user supplies the actual measured dataset later.",
           "- Keep the final Conclusion/Discussion unit tight (3 distinct subsections: Discussion of findings, Conclusion, Recommendations) so points are never repeated across overlapping sections.",
         ]
       : archetype === "technical_engineering"
         ? [
             "STUDY ARCHETYPE: TECHNICAL / ENGINEERING / DATA-COMPUTATIONAL ANALYSIS.",
-            "- Title the methodology unit around technical workflow/methods (e.g. 'Methodology and Processing Workflow' or 'System Design and Methodology').",
-            "- Use technical subsections (Study dataset/area or system requirements, Data conditioning/architecture/model formulation, Processing/analytical workflow, Evaluation metrics & validation).",
+            "- Title the methodology unit around technical workflow/methods tailored to the topic (e.g. 'Methodology and Processing Workflow' or 'System Design and Methodology').",
+            "- Tailor every technical Methodology subsection directly to the topic's actual datasets, models, algorithms, or physical measurements rather than generic placeholders.",
             "- NEVER include social-science survey headings like 'Population and sampling strategy' or 'Questionnaires'.",
             "- Keep Results focused on technical outputs, comparative evaluation, and sensitivity/error analysis (3 focused subsections).",
           ]
         : archetype === "survey_empirical"
           ? [
               "STUDY ARCHETYPE: EMPIRICAL / FIELD / SURVEY STUDY.",
-              "- Include authentic research design, population & sampling, instruments/protocols, validity & reliability, data analysis methods, and ethics.",
+              "- Include authentic, topic-tailored research design, population & sampling, instruments/protocols, validity & reliability, data analysis methods, and ethics.",
               "- Keep Results organized clearly by research objectives/questions without duplicating a separate 'Tables and figures' catch-all subsection.",
             ]
           : [];
+
+  const literatureReviewBlueprint = [
+    `LITERATURE REVIEW TOPIC-DECOMPOSITION CONTRACT (${input.useChapters ? "5 to 7" : "3 to 5"} STEP-BY-STEP THEMATIC ${subPlural.toUpperCase()}):`,
+    "- Decompose the Literature Review step-by-step around the ACTUAL subjects, variables, interventions, stressors, technologies, theories, or systems named in the user's topic.",
+    "- Follow a clear pedagogical progression from foundational concepts to their interaction: (1) Primary subject, intervention, or system named in the topic; (2) Problem domain, exposure, stressor, or context named in the topic; (3) Core biological, physical, theoretical, or analytical mechanism and key evaluation indicators; (4) Direct interaction or mechanism linking the primary subject to the outcome; (5) Focused synthesis of closely related empirical studies; (6) Brief summary of literature and research gap.",
+    "- HARD PROHIBITION: NEVER use lazy generic bucket headings in Literature Review such as 'Conceptual overview', 'Conceptual clarification', 'Mechanistic and biological background', 'Theoretical overview', 'Overview of key concepts', 'General background', or 'Review of related literature'. Every core Literature Review heading MUST explicitly name the real subject matter from the user's topic.",
+  ];
 
   const studyModeRules = input.isExperimental
     ? [
         "STUDY MODE: EXPERIMENTAL / EMPIRICAL STUDY.",
         `Include appropriate empirical Methodology and Results ${unitPlural} tailored specifically to the topic and field.`,
+        ...literatureReviewBlueprint,
         ...archetypeGuidance,
       ]
     : [
@@ -298,7 +343,8 @@ export function buildTopicOutlinePrompts(input: TopicOutlineInput): {
         "- NEVER include a 'Results', 'Results and Discussion', 'Results and Findings', or 'Data Presentation' unit.",
         "- NEVER use chapterType 'results'.",
         "- NEVER include empirical survey/lab subsections such as 'Population and sampling strategy', 'Data collection instruments', 'Questionnaires', 'Validity and reliability', 'Research questions and hypotheses', 'Statistical analysis', or 'Primary empirical findings'.",
-        "- Instead, formulate rich, topic-specific conceptual, theoretical, thematic, historical, comparative, policy, or critical-evaluation titles and subheadings drawn directly from the topic.",
+        ...literatureReviewBlueprint,
+        "- Formulate rich, topic-specific conceptual, theoretical, thematic, historical, comparative, policy, or critical-evaluation titles and subheadings drawn directly from the topic.",
       ];
 
   const system = [
@@ -353,65 +399,102 @@ export async function generateTopicTailoredOutline(
 
   const prompts = buildTopicOutlinePrompts(input);
 
-  try {
+  const attemptGenerate = async (
+    extraCorrection?: string,
+    attemptIndex = 0
+  ): Promise<Array<{
+    title: string;
+    chapterType: ChapterType;
+    purpose: string;
+    sections: string[];
+  }> | null> => {
+    const userMsg = extraCorrection
+      ? `${prompts.user}\n\nCORRECTION REQUIRED:\n${extraCorrection}`
+      : prompts.user;
+
     const res = await callLLM(
       {
         workflowId: input.workflowId,
         projectId: input.projectId,
-        step: "topic_outline_suggest",
+        step: attemptIndex === 0 ? "topic_outline_suggest" : `topic_outline_retry_${attemptIndex}`,
         task: "classify",
         system: prompts.system,
-        messages: [{ role: "user", content: prompts.user }],
-        maxTokens: 2200,
+        messages: [{ role: "user", content: userMsg }],
+        maxTokens: 2800,
         temperature: 0.25,
-        timeoutMs: 25_000,
+        timeoutMs: 45_000,
         spendCapUsd: 0.25,
       },
       llmCtx
     );
 
     const jsonSlice = extractFirstJsonObject(res.text);
-    if (jsonSlice) {
-      const parsed = SuggestedOutlineResponseSchema.safeParse(JSON.parse(jsonSlice));
-      if (parsed.success) {
-        const sanitizedUnits = parsed.data.units.map((u) => {
-          const cleanedTitle = stripLeadingUnitPrefix(u.title) || u.title.trim();
-          const cleanedPurpose = input.useChapters
-            ? u.purpose.trim()
-            : u.purpose
-                .trim()
-                .replace(/\bthis chapter\b/gi, "this section")
-                .replace(/\bchapters\b/gi, "sections");
-          const cleanedSections = u.sections
-            .map((s) => stripLeadingUnitPrefix(s) || s.trim())
-            .filter((s) => s.length >= 2);
-          const safeType: ChapterType =
-            !input.isExperimental && u.chapterType === "results"
-              ? "critical_analysis"
-              : u.chapterType;
-          return {
-            title: cleanedTitle,
-            chapterType: safeType,
-            purpose: cleanedPurpose,
-            sections: cleanedSections,
-          };
-        });
+    if (!jsonSlice) return null;
+    const parsed = SuggestedOutlineResponseSchema.safeParse(JSON.parse(jsonSlice));
+    if (!parsed.success) return null;
 
-        if (!input.isExperimental) {
-          const guard = validatePureLiteratureStructure(sanitizedUnits);
-          if (!guard.valid) {
-            return {
-              plan: buildDeterministicTopicFallback(input),
-              usedAi: false,
-            };
-          }
+    return parsed.data.units.map((u) => {
+      const cleanedTitle = stripLeadingUnitPrefix(u.title) || u.title.trim();
+      const cleanedPurpose = input.useChapters
+        ? u.purpose.trim()
+        : u.purpose
+            .trim()
+            .replace(/\bthis chapter\b/gi, "this section")
+            .replace(/\bchapters\b/gi, "sections");
+      const cleanedSections = u.sections
+        .map((s) => stripLeadingUnitPrefix(s) || s.trim())
+        .filter((s) => s.length >= 2);
+      const safeType: ChapterType =
+        !input.isExperimental && u.chapterType === "results" ? "critical_analysis" : u.chapterType;
+      return {
+        title: cleanedTitle,
+        chapterType: safeType,
+        purpose: cleanedPurpose,
+        sections: cleanedSections,
+      };
+    });
+  };
+
+  try {
+    let sanitizedUnits = await attemptGenerate(undefined, 0);
+    if (sanitizedUnits) {
+      const genericIssues = detectGenericLiteratureHeadings(sanitizedUnits);
+      const pureLitCheck = !input.isExperimental
+        ? validatePureLiteratureStructure(sanitizedUnits)
+        : { valid: true, violations: [] as string[] };
+
+      if (genericIssues.length > 0 || !pureLitCheck.valid) {
+        const correctionLines = [
+          genericIssues.length > 0
+            ? `Your previous Literature Review used generic placeholder headings that were rejected: ${genericIssues.join("; ")}. Replace them with 5 to 6 concrete, step-by-step topic-specific headings that explicitly name the subjects, variables, mechanisms, or systems from "${cleanTitle}".`
+            : "",
+          !pureLitCheck.valid
+            ? `Your previous outline violated pure-literature rules: ${pureLitCheck.violations.join("; ")}. Remove all empirical/experimental headings.`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const retried = await attemptGenerate(correctionLines, 1);
+        if (retried) {
+          sanitizedUnits = retried;
         }
-
-        return {
-          plan: buildPlanFromValidatedUnits(input, sanitizedUnits),
-          usedAi: true,
-        };
       }
+
+      if (!input.isExperimental) {
+        const guard = validatePureLiteratureStructure(sanitizedUnits);
+        if (!guard.valid) {
+          return {
+            plan: buildDeterministicTopicFallback(input),
+            usedAi: false,
+          };
+        }
+      }
+
+      return {
+        plan: buildPlanFromValidatedUnits(input, sanitizedUnits),
+        usedAi: true,
+      };
     }
   } catch {
     // Non-fatal: fall back cleanly to deterministic structure below

@@ -328,6 +328,24 @@ function getSortKey(item: CslItem): string {
   return `${firstAuthor}::${year}::${item.title.toLowerCase()}`;
 }
 
+/**
+ * Merges adjacent citation bracket groups (e.g. `[@a][@b]`, `[@a] [@b]`, `[@a], [@b]`, `[@a]; [@b]`)
+ * into a single multi-citation group `[@a; @b]` so author-date styles render `(A, 2024; B, 2023)`
+ * cleanly instead of `(A, 2024)(B, 2023)`.
+ */
+export function mergeAdjacentCitationGroups(draftText: string): string {
+  let normalized = draftText;
+  let prev = "";
+  while (normalized !== prev) {
+    prev = normalized;
+    normalized = normalized.replace(
+      /\[(@[^\]]+)\](?:[ \t]*[,;]?[ \t]*)\[(@[^\]]+)\]/g,
+      (_m, left: string, right: string) => `[${left.trim()}; ${right.trim()}]`
+    );
+  }
+  return normalized;
+}
+
 export function renderDraftWithCitations(params: {
   draftText: string;
   registry: Map<string, CslItem>;
@@ -342,13 +360,15 @@ export function renderDraftWithCitations(params: {
   const numberByKey = new Map<string, number>();
   const unknownSet = new Set<string>();
 
-  const renderedRaw = params.draftText.replace(/\[(@[^\]]+)\]/g, (fullMatch, inner: string) => {
+  const mergedDraft = mergeAdjacentCitationGroups(params.draftText);
+  const renderedRaw = mergedDraft.replace(/\[(@[^\]]+)\]/g, (fullMatch, inner: string) => {
     const segments = inner
       .split(";")
       .map((s) => s.trim())
       .filter(Boolean);
 
     const resolvedEntries: Array<{ item: CslItem; numericIndex: number; locator?: string }> = [];
+    const seenInGroup = new Set<string>();
 
     for (const seg of segments) {
       if (!seg.startsWith("@")) continue;
@@ -370,6 +390,10 @@ export function renderDraftWithCitations(params: {
         citedOrder.push(key);
         numberByKey.set(key, citedOrder.length);
       }
+
+      const groupDedupeKey = `${key}::${locator ?? ""}`;
+      if (seenInGroup.has(groupDedupeKey)) continue;
+      seenInGroup.add(groupDedupeKey);
 
       resolvedEntries.push({
         item,

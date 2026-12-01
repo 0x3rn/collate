@@ -20,7 +20,7 @@ export const PROVIDER_DEFAULT_MODELS: Record<LLMProvider, Record<AiTask, string>
   google: {
     draft: "gemini-4-neon",
     verify: "gemini-4-hydrogen",
-    extract: "gemini-3.5-flash-lite",
+    extract: "gemini-4-hydrogen",
     classify: "gemini-4-hydrogen",
   },
   anthropic: {

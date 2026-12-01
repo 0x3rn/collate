@@ -127,7 +127,7 @@ function parseCsvLine(line: string): string[] {
 }
 
 function escapeCell(raw: string): string {
-  const cleaned = raw.replaceAll("|", "\\|").replace(/\r?\n/g, " ").trim();
+  const cleaned = raw.replaceAll("Â±", "±").replaceAll("|", "\\|").replace(/\r?\n/g, " ").trim();
   if (/^[=+@-]/.test(cleaned) && !/^-[0-9]/.test(cleaned)) {
     return `'${cleaned}`;
   }
@@ -153,6 +153,7 @@ const TABLE_TITLE_COL_RE = /^(title|table_title|caption|table_caption|experiment
 const PARAMETER_COL_RE =
   /^(parameter|biomarker|marker|assay|analyte|outcome|measure|metric|endpoint|variable_name)$/;
 const UNIT_COL_RE = /^(unit|units|measurement_unit|measure_unit)$/;
+const NOTE_COL_RE = /^(explanation|note|notes|footnote|legend|table_note|remarks)$/;
 const METADATA_ID_COL_RE =
   /^(id|row_id|record_id|subject_id|participant_id|respondent_id|sample_id|serial|s_n|sn|no|index)$/;
 const SKIP_FREQ_COL_RE =
@@ -175,6 +176,7 @@ function detectSummaryStructure(
   meanIdx: number;
   errorIdx: number;
   errorLabel: string;
+  noteIdx: number;
   splitterIdx: number;
 } {
   const keys = headers.map(normalizeHeaderKey);
@@ -184,6 +186,7 @@ function detectSummaryStructure(
   const unitIdx = keys.findIndex((k) => UNIT_COL_RE.test(k));
   const meanIdx = keys.findIndex((k) => MEAN_COL_RE.test(k));
   const errorIdx = keys.findIndex((k) => ERROR_COL_RE.test(k));
+  const noteIdx = keys.findIndex((k) => NOTE_COL_RE.test(k));
   const hasCombinedStatCol = keys.some((k) => COMBINED_STAT_COL_RE.test(k));
   const hasStatEvidenceCol = keys.some((k) => STAT_EVIDENCE_COL_RE.test(k));
 
@@ -231,6 +234,7 @@ function detectSummaryStructure(
       meanIdx,
       errorIdx,
       errorLabel,
+      noteIdx,
       splitterIdx,
     };
   }
@@ -245,6 +249,7 @@ function detectSummaryStructure(
       meanIdx,
       errorIdx,
       errorLabel,
+      noteIdx,
       splitterIdx: -1,
     };
   }
@@ -258,6 +263,7 @@ function detectSummaryStructure(
     meanIdx,
     errorIdx,
     errorLabel,
+    noteIdx,
     splitterIdx: -1,
   };
 }
@@ -271,6 +277,7 @@ function renderFormattedSubTable(params: {
   errorIdx: number;
   errorLabel: string;
   uniformUnit: string | null;
+  footnote?: string | null;
 }): string {
   const combineMeanAndError =
     params.meanIdx >= 0 &&
@@ -331,7 +338,11 @@ function renderFormattedSubTable(params: {
     return `| ${cells.join(" | ")} |`;
   });
 
-  return [`**${escapeCell(params.caption)}**`, "", headerLine, sepLine, ...bodyLines].join("\n");
+  const lines = [`**${escapeCell(params.caption)}**`, "", headerLine, sepLine, ...bodyLines];
+  if (params.footnote?.trim()) {
+    lines.push("", `*Note: ${escapeCell(params.footnote)}*`);
+  }
+  return lines.join("\n");
 }
 
 function buildGroupedTablesMarkdown(
@@ -388,6 +399,16 @@ function buildGroupedTablesMarkdown(
       }
     }
 
+    // Hoist uniform footnote/explanation column underneath the table instead of repeating per row
+    let uniformFootnote: string | null = null;
+    if (struct.noteIdx >= 0) {
+      const notes = new Set(groupRows.map((r) => (r[struct.noteIdx] ?? "").trim()).filter(Boolean));
+      if (notes.size === 1) {
+        uniformFootnote = Array.from(notes)[0]!;
+        omitIndices.add(struct.noteIdx);
+      }
+    }
+
     // Build clean academic caption without redundant duplication
     let caption: string;
     const keyHasTablePrefix = /^table\b/i.test(groupKey);
@@ -424,6 +445,7 @@ function buildGroupedTablesMarkdown(
         errorIdx: struct.errorIdx,
         errorLabel: struct.errorLabel,
         uniformUnit,
+        footnote: uniformFootnote,
       })
     );
   }

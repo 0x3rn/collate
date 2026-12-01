@@ -116,9 +116,9 @@ describe("Pillar 5 — Title page sizing, full DOCX front-matter parity, Lists, 
       { label: "Chapter 1", title: "Introduction", pageNumber: 1 },
       { label: "Chapter 4", title: "Results", pageNumber: 8 },
     ]);
-    // A4 (297mm) - 50mm margins - 8mm safety = 239mm strictly inside 247mm printable height
+    // A4 (297mm) - 50mm margins - 2mm safety = 245mm filling the full printable height without Page 2 overflow
     expect(htmlA4).toContain("box-sizing: border-box;");
-    expect(htmlA4).toContain("height: 239mm;");
+    expect(htmlA4).toContain("height: 245mm;");
     expect(htmlA4).toContain("U2019/4710023");
     expect(htmlA4).toContain("Department of Human Physiology");
     expect(htmlA4).toContain("Faculty of Basic Medical Sciences");
@@ -131,8 +131,8 @@ describe("Pillar 5 — Title page sizing, full DOCX front-matter parity, Lists, 
       },
       []
     );
-    // Letter (279mm) - 50mm margins - 8mm safety = 221mm strictly inside 229mm printable height
-    expect(htmlLetter).toContain("height: 221mm;");
+    // Letter (279mm) - 50mm margins - 2mm safety = 227mm filling the full printable height without Page 2 overflow
+    expect(htmlLetter).toContain("height: 227mm;");
   });
 
   it("auto-populates List of Figures and Tables and renders ALL preliminary pages in both PDF HTML and DOCX", async () => {
@@ -173,6 +173,16 @@ describe("Pillar 5 — Title page sizing, full DOCX front-matter parity, Lists, 
     expect(xml).toContain("U2019/4710023");
     expect(xml).toContain("Department of Human Physiology");
     expect(xml).toContain("Faculty of Basic Medical Sciences");
+    // Verify DOCX cover page spans the full A4 printable page height via borderless layout table rows
+    const coverTableMatch = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/);
+    expect(coverTableMatch).not.toBeNull();
+    const coverRowHeights = Array.from(
+      (coverTableMatch?.[0] ?? "").matchAll(/w:trHeight[^>]*w:val="(\d+)"[^>]*w:hRule="atLeast"/g)
+    ).map((m) => Number(m[1]));
+    expect(coverRowHeights).toHaveLength(5);
+    const totalCoverTwips = coverRowHeights.reduce((a, b) => a + b, 0);
+    expect(totalCoverTwips).toBeGreaterThanOrEqual(13_000);
+    expect(totalCoverTwips).toBeLessThanOrEqual(14_000);
     expect(xml).toContain("Certification / Declaration");
     expect(xml).toContain("Dedication");
     expect(xml).toContain("Acknowledgements");
@@ -233,6 +243,7 @@ describe("Pillar 5 — Title page sizing, full DOCX front-matter parity, Lists, 
     });
 
     let seenSystemPrompt = "";
+    let seenUrl = "";
     const abstract = await generateDocumentAbstract(
       {
         workflowId: "wf_p5_abs",
@@ -262,7 +273,8 @@ describe("Pillar 5 — Title page sizing, full DOCX front-matter parity, Lists, 
           GEMINI_API_BACKEND: "api",
           APP_ENV: "dev",
         },
-        fetchFn: async (_url, init) => {
+        fetchFn: async (url, init) => {
+          seenUrl = String(url);
           const body = JSON.parse(String(init?.body ?? "{}")) as {
             systemInstruction?: { parts?: Array<{ text?: string }> };
           };
@@ -288,8 +300,10 @@ describe("Pillar 5 — Title page sizing, full DOCX front-matter parity, Lists, 
       }
     );
 
+    expect(seenUrl).toContain("gemini-4-neon");
     expect(seenSystemPrompt).toContain("180 to 260 words");
     expect(seenSystemPrompt).toContain("NEVER say 'Chapter 1 introduces...'");
+    expect(seenSystemPrompt).toContain("NEVER spell out symbols or units in words");
     expect(abstract).toContain("malondialdehyde from 5.84 to 2.85 nmol/L");
     expect(abstract).not.toContain("Chapter 1");
     d1Ctx.close();

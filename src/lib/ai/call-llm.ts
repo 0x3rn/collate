@@ -311,6 +311,7 @@ function buildProviderRequestBody(
     case "deepseek":
       return buildDeepSeekRequestBody(model, {
         task: input.task,
+        thinkingLevel: input.thinkingLevel,
         system: input.system,
         messages: input.messages,
         maxTokens: input.maxTokens,

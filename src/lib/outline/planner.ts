@@ -190,10 +190,77 @@ export function classifyChapterTitle(
 
 export function distributeWordsAcrossSections(
   headings: string[],
-  totalWords: number
+  totalWords: number,
+  options: { chapterType?: string } = {}
 ): OutlineSectionPlan[] {
   if (headings.length === 0) return [];
   const safeTotal = Math.max(headings.length * 50, totalWords);
+
+  // For multi-section Results chapters that start with a brief Overview subsection,
+  // allocate a lighter budget to the overview so the parameter-findings subsection carries
+  // the tables and numerical breakdown without forcing repetition across subsections.
+  if (
+    options.chapterType === "results" &&
+    headings.length >= 3 &&
+    /\b(overview|summary|introduction|preliminary|descriptive\s+overview)\b/i.test(headings[0]!)
+  ) {
+    const weights = headings.map((h, idx) => {
+      if (idx === 0) return 0.55;
+      if (idx === 1 || /\b(primary|parameter|marker|main|key|findings|outcome)\b/i.test(h)) {
+        return 1.35;
+      }
+      return 1.05;
+    });
+    const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
+    let remaining = safeTotal;
+    return headings.map((heading, idx) => {
+      const isLast = idx === headings.length - 1;
+      const minLeft = (headings.length - 1 - idx) * 150;
+      const computed = isLast
+        ? Math.max(150, remaining)
+        : Math.min(
+            Math.max(150, Math.round((weights[idx]! / weightSum) * safeTotal)),
+            Math.max(150, remaining - minLeft)
+          );
+      remaining -= computed;
+      return {
+        orderIndex: idx + 1,
+        heading: heading.trim(),
+        wordBudget: computed,
+      };
+    });
+  }
+
+  // For Literature Review chapters ending with a concise Summary / Research Gap section,
+  // allocate a lighter budget (~0.55x) to the closing summary so core thematic sections carry the depth.
+  if (
+    options.chapterType === "literature_review" &&
+    headings.length >= 4 &&
+    /\b(summary\s+of\s+(?:the\s+)?literature|research\s+gap|chapter\s+summary|synthesis\s+of\s+gaps?)\b/i.test(
+      headings[headings.length - 1]!
+    )
+  ) {
+    const weights = headings.map((_, idx) => (idx === headings.length - 1 ? 0.55 : 1.0));
+    const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
+    let remaining = safeTotal;
+    return headings.map((heading, idx) => {
+      const isLast = idx === headings.length - 1;
+      const minLeft = (headings.length - 1 - idx) * 150;
+      const computed = isLast
+        ? Math.max(150, remaining)
+        : Math.min(
+            Math.max(150, Math.round((weights[idx]! / weightSum) * safeTotal)),
+            Math.max(150, remaining - minLeft)
+          );
+      remaining -= computed;
+      return {
+        orderIndex: idx + 1,
+        heading: heading.trim(),
+        wordBudget: computed,
+      };
+    });
+  }
+
   const baseWords = Math.floor(safeTotal / headings.length);
   let remainder = safeTotal - baseWords * headings.length;
 
@@ -361,7 +428,9 @@ export function buildProjectOutlinePlan(input: {
       purposeConfirmed: !item.cls.needsConfirmation,
       pageBudget,
       wordBudget,
-      sections: distributeWordsAcrossSections(item.cls.defaultSections, wordBudget),
+      sections: distributeWordsAcrossSections(item.cls.defaultSections, wordBudget, {
+        chapterType: item.cls.chapterType,
+      }),
     };
   });
 

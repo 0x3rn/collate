@@ -231,9 +231,9 @@ function buildPrintCss(fmt: ExportFormattingSettings, useChapters = true): strin
   const safeFont = escapeHtml(fmt.font);
   const pageSpec = getPageSizeSpec(fmt.pageSize);
   const pageHeightMm = fmt.pageSize === "letter" ? 279 : 297;
-  // Exact printable cover height with an 8mm safety margin so the submission date
-  // can never spill onto Page 2 across A4 or US Letter at any margin setting.
-  const coverBoxHeightMm = Math.max(170, pageHeightMm - fmt.marginsMm * 2 - 8);
+  // Exact printable cover height with a 2mm safety buffer so the cover spans the full page
+  // from top margin to bottom margin without ever spilling onto Page 2.
+  const coverBoxHeightMm = Math.max(175, pageHeightMm - fmt.marginsMm * 2 - 2);
   return `
     @page {
       size: ${pageSpec.cssPageSize};
@@ -288,7 +288,7 @@ function buildPrintCss(fmt: ExportFormattingSettings, useChapters = true): strin
       justify-content: space-between;
       align-items: center;
       text-align: center;
-      padding: 8mm 6mm;
+      padding: 4mm 6mm;
       page-break-inside: avoid;
       break-inside: avoid;
     }
