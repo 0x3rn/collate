@@ -29,6 +29,7 @@ import { formatProjectType } from "@/lib/ui/formatters";
 import { buildThesisDocx } from "./docx-builder";
 import { estimatePageCountFromDocxBytes } from "./docx-page-count";
 import { resolveExportFiguresForChapters } from "./figure-assets";
+import { sanitizeFallbackAbstract } from "./front-matter";
 import { buildThesisPdfTwoPass, PdfRenderRateLimitError } from "./pdf-assembler";
 import { signExportDownloadParams, verifyExportDownloadParams } from "./signed-urls";
 import type { ExportChapterContent, ThesisExportDocument } from "./templates";
@@ -243,11 +244,11 @@ export async function handleCreateExport(
     .where(eq(projectMemory.projectId, projectId))
     .limit(1);
 
-  let abstractText = "";
-  if (memory?.chapterSummariesJson) {
+  let abstractText = memory?.abstractText?.trim() || "";
+  if (!abstractText && memory?.chapterSummariesJson) {
     try {
       const summaries = JSON.parse(memory.chapterSummariesJson) as Array<{ summary: string }>;
-      abstractText = summaries.map((s) => s.summary).join(" ");
+      abstractText = sanitizeFallbackAbstract(summaries.map((s) => s.summary).join(" "));
     } catch {
       abstractText = "";
     }

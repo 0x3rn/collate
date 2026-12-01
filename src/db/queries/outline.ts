@@ -404,6 +404,9 @@ export async function suggestAndPersistOutlineForUser(
       isExperimental: wizard.settings.isExperimental,
       useChapters: wizard.settings.useChapters,
       level: wizard.project.level,
+      title: wizard.project.title,
+      field: wizard.project.field,
+      studyArchetype: wizard.settings.studyArchetype,
     });
     plan = buildProjectOutlinePlan({
       projectType: wizard.project.type,
@@ -459,6 +462,7 @@ export async function suggestAndPersistOutlineForUser(
         supervisorNotes: wizard.project.supervisorNotes,
         isExperimental: wizard.settings.isExperimental,
         useChapters: wizard.settings.useChapters,
+        studyArchetype: wizard.settings.studyArchetype,
         targetPages,
         lineSpacing: wizard.settings.lineSpacing,
         fontSizePt: wizard.settings.fontSizePt,

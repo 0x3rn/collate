@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
+import type { ChapterType } from "@/config/outline";
 import { WRITING_CONFIG } from "@/config/writing";
 import type { AppDb } from "@/db/client";
 import { syncCitationRegistryForProject, verifyProjectCitations } from "@/db/queries/citations";
@@ -7,6 +8,7 @@ import {
   chapterFingerprints,
   chapters,
   chapterVersions,
+  citations,
   claims,
   originalityReports,
   projectDatasets,
@@ -21,6 +23,8 @@ import {
   type ChapterVersionCreator,
   type ProjectType,
   type SpellingVariant,
+  type StudyArchetype,
+  type WritingComplexity,
 } from "@/db/schema";
 import type { CallLLMContext } from "@/lib/ai/call-llm";
 import { captureChapterReservation, refundChapterReservation } from "@/lib/billing/ledger";
@@ -60,6 +64,7 @@ import {
   defaultMeasurePages,
   draftAndVerifySection,
   enforceChapterLengthBand,
+  generateDocumentAbstract,
   isWorkStructureSection,
   summarizeChapterForMemory,
   type DraftFigureContext,
@@ -120,7 +125,10 @@ export interface LoadedChapterContext {
   chapterTitle: string;
   chapterType: string;
   topic: string;
+  field?: string | null;
   level: string | null;
+  writingComplexity?: WritingComplexity;
+  studyArchetype?: StudyArchetype;
   spelling: SpellingVariant;
   targetPages: number;
   wordsPerPage: number;
@@ -633,7 +641,10 @@ export async function runWriteChapterOrchestration(
         chapterTitle: chapter.title,
         chapterType: chapter.chapterType,
         topic: project.title,
+        field: project.field ?? null,
         level: project.level,
+        writingComplexity: settingsRow?.writingComplexity ?? "moderate",
+        studyArchetype: settingsRow?.studyArchetype ?? "auto",
         spelling: settingsRow?.spelling ?? "uk",
         targetPages,
         wordsPerPage,
@@ -856,6 +867,46 @@ export async function runWriteChapterOrchestration(
               ? 6
               : WRITING_CONFIG.limits.topPassagesPerSection;
 
+        const citedRows =
+          useLightCopyEditPath || isPureWorkStructureSection
+            ? []
+            : await deps.db
+                .select({ sourceId: citations.sourceId })
+                .from(claims)
+                .innerJoin(citations, eq(claims.citationId, citations.id))
+                .where(eq(citations.projectId, context.projectId));
+        const alreadyCitedSourceIds = new Set(citedRows.map((r) => r.sourceId));
+
+        const earlierChapterDrafts = await deps.db
+          .select({ draftText: sectionDrafts.draftText })
+          .from(sectionDrafts)
+          .where(
+            and(
+              eq(sectionDrafts.chapterId, context.chapterId),
+              eq(sectionDrafts.runId, payload.runId),
+              eq(sectionDrafts.status, "verified")
+            )
+          );
+        const alreadyRenderedTableCaptions = earlierChapterDrafts
+          .flatMap((d) =>
+            d.draftText
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter((line) => /^\*\*Table\b|^Table\s+\d/i.test(line))
+              .map((line) => line.replace(/^\*\*|\*\*$/g, "").trim())
+          )
+          .filter(Boolean);
+
+        const sectionExtraDataContext = useLightCopyEditPath
+          ? null
+          : context.datasetMarkdown && alreadyRenderedTableCaptions.length > 0
+            ? [
+                context.datasetMarkdown,
+                "",
+                `TABLES ALREADY PRESENTED IN EARLIER SUBSECTIONS OF THIS CHAPTER (do NOT repeat these tables verbatim; reference them concisely by table number and focus only on new analysis or unshown tables): ${alreadyRenderedTableCaptions.join(" | ")}`,
+              ].join("\n")
+            : context.datasetMarkdown;
+
         const passages =
           useLightCopyEditPath || isPureWorkStructureSection
             ? []
@@ -863,6 +914,7 @@ export async function runWriteChapterOrchestration(
                 projectId: context.projectId,
                 queryText: `${context.topic} ${context.chapterTitle} ${sec.heading}`,
                 topK: topPassagesForSection,
+                alreadyCitedSourceIds,
                 sourceTypeFilter:
                   context.resultsMode === "public_dataset"
                     ? ["dataset", "institutional"]
@@ -871,6 +923,8 @@ export async function runWriteChapterOrchestration(
                 vectorStore: deps.vectorStore,
               });
 
+        const earlierChapterText = earlierChapterDrafts.map((d) => d.draftText).join("\n\n");
+
         const result = await draftAndVerifySection(
           {
             workflowId: payload.runId,
@@ -878,6 +932,10 @@ export async function runWriteChapterOrchestration(
             projectType: context.projectType,
             useChapters: context.useChapters,
             isExperimental: context.isExperimental,
+            chapterType: context.chapterType as ChapterType,
+            studyArchetype: context.studyArchetype ?? "auto",
+            writingComplexity: context.writingComplexity ?? "moderate",
+            field: context.field ?? null,
             topic: context.topic,
             chapterTitle: context.chapterTitle,
             sectionHeading: sec.heading,
@@ -886,6 +944,7 @@ export async function runWriteChapterOrchestration(
             spelling: context.spelling,
             projectOutlineText: context.projectOutlineText,
             priorSummaryText: context.priorSummaryText,
+            earlierChapterText,
             glossaryText: context.glossaryText,
             chapterGuidance: context.chapterGuidance,
             revisionInstructions: payload.revisionNotes,
@@ -893,7 +952,7 @@ export async function runWriteChapterOrchestration(
             isSingleSectionSurgical: isTargetedSectionRevision,
             isLightCopyEdit: useLightCopyEditPath,
             availableFigures: useLightCopyEditPath ? undefined : context.availableFigures,
-            extraDataContext: useLightCopyEditPath ? null : context.datasetMarkdown,
+            extraDataContext: sectionExtraDataContext,
             passages,
             spendCapUsd: payload.spendCapUsd,
           },
@@ -979,12 +1038,18 @@ export async function runWriteChapterOrchestration(
         return `## ${context.chapterNumber}.${sec.orderIndex} ${sec.heading}\n\n${body}`;
       });
 
+      const hasRenderedMarkdownTable = assembledSections.some((secText) =>
+        /\n\|[^\n]+\|\s*\n\|\s*[-:| ]+\|/.test(secText)
+      );
+
       const rawChapterMarkdown = [
         `# ${formatUnitHeading(context.chapterNumber, context.chapterTitle, context.useChapters)}`,
-        ...(context.resultsMode === "user_dataset" && context.datasetMarkdown
-          ? [context.datasetMarkdown]
-          : []),
         ...assembledSections,
+        ...(context.resultsMode === "user_dataset" &&
+        context.datasetMarkdown &&
+        !hasRenderedMarkdownTable
+          ? [`## Summary Tables\n\n${context.datasetMarkdown}`]
+          : []),
       ].join("\n\n");
 
       const allPassages: RetrievedEvidencePassage[] = await retrieveEvidencePassages(deps.db, {
@@ -1281,6 +1346,47 @@ export async function runWriteChapterOrchestration(
           .update(projects)
           .set({ status: "completed", updatedAt: now })
           .where(eq(projects.id, context.projectId));
+
+        if (!skipWholeChapterLlmPasses) {
+          try {
+            const [latestMem] = await deps.db
+              .select()
+              .from(projectMemory)
+              .where(eq(projectMemory.projectId, context.projectId))
+              .limit(1);
+            let allSummaries: Array<{ chapterNumber: number; title: string; summary: string }> = [];
+            if (latestMem?.chapterSummariesJson) {
+              try {
+                allSummaries = JSON.parse(latestMem.chapterSummariesJson) as typeof allSummaries;
+              } catch {
+                allSummaries = [];
+              }
+            }
+            if (allSummaries.length > 0) {
+              const generatedAbstract = await generateDocumentAbstract(
+                {
+                  workflowId: payload.runId,
+                  projectId: context.projectId,
+                  topic: context.topic,
+                  projectType: context.projectType,
+                  level: context.level,
+                  spelling: context.spelling,
+                  chapterSummaries: allSummaries,
+                  spendCapUsd: payload.spendCapUsd,
+                },
+                deps.llmCtx
+              );
+              if (generatedAbstract) {
+                await deps.db
+                  .update(projectMemory)
+                  .set({ abstractText: generatedAbstract, updatedAt: now })
+                  .where(eq(projectMemory.projectId, context.projectId));
+              }
+            }
+          } catch {
+            // Non-fatal: export falls back cleanly to sanitized summaries
+          }
+        }
       }
 
       if (finalStatus === "ready" && deps.onChapterReady) {

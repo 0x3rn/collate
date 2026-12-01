@@ -27,6 +27,11 @@ import {
   wordHeadingSpacingTwips,
 } from "./heading-style";
 import { keepWordsTogether } from "./keep-together";
+import {
+  buildUniversityCoverLayout,
+  extractDocxTocEntries,
+  extractFiguresAndTablesFromChapters,
+} from "./front-matter";
 import { getPageSizeSpec } from "./page-sizes";
 import type { ThesisExportDocument } from "./templates";
 
@@ -42,7 +47,7 @@ function parseInlineMarkdownRuns(
   sizeHalfPt: number,
   baseBold = false
 ): TextRun[] {
-  raw = keepWordsTogether(raw);
+  raw = keepWordsTogether(raw.replace(/`([^`]+)`/g, "$1"));
   const segments = raw.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g).filter((s) => s.length > 0);
   if (segments.length === 0) {
     return [new TextRun({ text: raw, font, size: sizeHalfPt, bold: baseBold })];
@@ -155,6 +160,21 @@ function markdownToDocxBlocks(
             })
           );
         }
+        break;
+      }
+      case "ordered_list": {
+        block.items.forEach((item, idx) => {
+          blocks.push(
+            new Paragraph({
+              indent: { left: 720, hanging: 360 },
+              spacing: { after: 100, line: lineTwips },
+              children: [
+                new TextRun({ text: `${idx + 1}. `, font, size: sizeHalfPt }),
+                ...parseInlineMarkdownRuns(item, font, sizeHalfPt),
+              ],
+            })
+          );
+        });
         break;
       }
       case "table": {
@@ -292,51 +312,134 @@ export async function buildThesisDocx(
   };
 
   const children: Array<Paragraph | Table> = [];
+  const fm = doc.formatting.frontMatter;
+  const cover = doc.formatting.cover;
+  const useChapters = doc.useChapters ?? true;
 
-  if (includeFrontMatter && doc.formatting.frontMatter.coverPage) {
-    const cover = doc.formatting.cover;
+  if (includeFrontMatter && fm.coverPage) {
+    const layout = buildUniversityCoverLayout(doc);
     children.push(
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { before: 600, after: 300 },
+        spacing: { before: 400, after: 700, line: 340 },
         children: [
           new TextRun({
-            text: cover.institution || "[Institution Name]",
+            text: layout.titleUpper,
             bold: true,
             font,
-            size: sizeHalfPt + 4,
+            size: sizeHalfPt + 8,
           }),
         ],
       }),
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { before: 1200, after: 1200 },
+        spacing: { before: 200, after: 140 },
         children: [
           new TextRun({
-            text: doc.projectTitle.toUpperCase(),
+            text: "BY",
             bold: true,
             font,
-            size: sizeHalfPt + 10,
+            size: sizeHalfPt,
           }),
         ],
       }),
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { after: 200 },
+        spacing: { after: layout.matricNumber ? 80 : 600 },
         children: [
           new TextRun({
-            text: cover.authorName || "[Author Name]",
+            text: layout.authorName.toUpperCase(),
             bold: true,
             font,
             size: sizeHalfPt + 2,
           }),
         ],
-      }),
+      })
+    );
+
+    if (layout.matricNumber) {
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 600 },
+          children: [
+            new TextRun({
+              text: layout.matricNumber,
+              bold: true,
+              font,
+              size: sizeHalfPt,
+            }),
+          ],
+        })
+      );
+    }
+
+    children.push(
       new Paragraph({
         alignment: AlignmentType.CENTER,
+        spacing: { before: 200, after: 600, line: 340 },
         children: [
           new TextRun({
-            text: `${doc.workTypeLabel}${cover.supervisor ? ` · Supervisor: ${cover.supervisor}` : ""}`,
+            text: layout.submissionStatement,
+            font,
+            size: sizeHalfPt,
+          }),
+        ],
+      })
+    );
+
+    if (layout.departmentLine) {
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 80 },
+          children: [new TextRun({ text: layout.departmentLine, font, size: sizeHalfPt })],
+        })
+      );
+    }
+    if (layout.facultyLine) {
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 80 },
+          children: [new TextRun({ text: layout.facultyLine, font, size: sizeHalfPt })],
+        })
+      );
+    }
+
+    children.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { after: 600 },
+        children: [
+          new TextRun({
+            text: layout.institutionLine.toUpperCase(),
+            bold: true,
+            font,
+            size: sizeHalfPt + 2,
+          }),
+        ],
+      })
+    );
+
+    if (layout.supervisorLine) {
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 140 },
+          children: [new TextRun({ text: layout.supervisorLine, font, size: sizeHalfPt })],
+        })
+      );
+    }
+
+    children.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 160, after: 200 },
+        children: [
+          new TextRun({
+            text: layout.submissionDate.toUpperCase(),
+            bold: true,
             font,
             size: sizeHalfPt,
           }),
@@ -346,16 +449,41 @@ export async function buildThesisDocx(
     );
   }
 
-  if (includeFrontMatter && doc.formatting.frontMatter.abstract) {
+  if (includeFrontMatter && fm.certification) {
     children.push(
-      headingParagraph(1, "Abstract", headingLayout),
+      headingParagraph(1, "Certification / Declaration", headingLayout),
+      new Paragraph({
+        spacing: { after: 240, line: lineTwips },
+        children: [
+          new TextRun({
+            text: `I declare that this ${doc.workTypeLabel.toLowerCase()} titled "${doc.projectTitle}" was prepared and verified by ${cover.authorName || "[Author Name]"}${cover.matricNumber?.trim() ? ` (${cover.matricNumber.trim()})` : ""} in accordance with departmental guidelines.`,
+            font,
+            size: sizeHalfPt,
+          }),
+        ],
+      }),
+      new Paragraph({
+        spacing: { before: 480, after: 200 },
+        children: [
+          new TextRun({
+            text: "Signature: ____________________________     Date: ________________",
+            font,
+            size: sizeHalfPt,
+          }),
+        ],
+      }),
+      new Paragraph({ children: [new PageBreak()] })
+    );
+  }
+
+  if (includeFrontMatter && fm.dedication) {
+    children.push(
+      headingParagraph(1, "Dedication", headingLayout),
       new Paragraph({
         spacing: { after: 200, line: lineTwips },
         children: [
           new TextRun({
-            text:
-              doc.abstractText?.trim() ||
-              `This ${doc.workTypeLabel.toLowerCase()} investigates ${doc.projectTitle} using verified sources.`,
+            text: "[Add your personal dedication here.]",
             font,
             size: sizeHalfPt,
           }),
@@ -365,7 +493,159 @@ export async function buildThesisDocx(
     );
   }
 
-  const useChapters = doc.useChapters ?? true;
+  if (includeFrontMatter && fm.acknowledgements) {
+    children.push(
+      headingParagraph(1, "Acknowledgements", headingLayout),
+      new Paragraph({
+        spacing: { after: 200, line: lineTwips },
+        children: [
+          new TextRun({
+            text: `Grateful acknowledgement is extended to ${cover.supervisor || "my supervisor"}, faculty mentors, and all researchers whose verified works informed this study.`,
+            font,
+            size: sizeHalfPt,
+          }),
+        ],
+      }),
+      new Paragraph({ children: [new PageBreak()] })
+    );
+  }
+
+  if (includeFrontMatter && fm.preface) {
+    children.push(
+      headingParagraph(1, "Preface", headingLayout),
+      new Paragraph({
+        spacing: { after: 200, line: lineTwips },
+        children: [
+          new TextRun({
+            text: `This work examines ${doc.projectTitle} through evidence-bound synthesis of verified academic and institutional records.`,
+            font,
+            size: sizeHalfPt,
+          }),
+        ],
+      }),
+      new Paragraph({ children: [new PageBreak()] })
+    );
+  }
+
+  if (includeFrontMatter && fm.abstract) {
+    const abstractBody =
+      doc.abstractText?.trim() ||
+      `This ${doc.workTypeLabel.toLowerCase()} investigates ${doc.projectTitle} using verified academic literature and structured ${useChapters ? "chapter" : "section"} analysis.`;
+    const abstractParas = abstractBody
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    children.push(
+      headingParagraph(1, "Abstract", headingLayout),
+      ...abstractParas.map(
+        (paraText) =>
+          new Paragraph({
+            spacing: { after: 200, line: lineTwips },
+            children: [new TextRun({ text: paraText, font, size: sizeHalfPt })],
+          })
+      ),
+      new Paragraph({ children: [new PageBreak()] })
+    );
+  }
+
+  if (includeFrontMatter && fm.tableOfContents) {
+    const tocEntries = extractDocxTocEntries(
+      doc.chapters,
+      useChapters,
+      includeReferences && doc.bibliographyEntries.length > 0
+    );
+    children.push(
+      headingParagraph(1, "Table of Contents", headingLayout),
+      ...tocEntries.map(
+        (entry) =>
+          new Paragraph({
+            indent: entry.level === 2 ? { left: 480 } : undefined,
+            spacing: { after: entry.level === 1 ? 120 : 80, line: 300 },
+            children: [
+              ...(entry.label
+                ? [
+                    new TextRun({
+                      text: `${entry.label}: `,
+                      bold: true,
+                      font,
+                      size: sizeHalfPt,
+                    }),
+                  ]
+                : []),
+              new TextRun({
+                text: entry.title,
+                bold: entry.level === 1,
+                font,
+                size: entry.level === 1 ? sizeHalfPt : Math.max(18, sizeHalfPt - 2),
+              }),
+            ],
+          })
+      ),
+      new Paragraph({ children: [new PageBreak()] })
+    );
+  }
+
+  if (includeFrontMatter && fm.listOfFiguresAndTables) {
+    const extracted = extractFiguresAndTablesFromChapters(doc.chapters, useChapters);
+    children.push(headingParagraph(1, "List of Figures and Tables", headingLayout));
+
+    if (extracted.tables.length > 0) {
+      children.push(
+        new Paragraph({
+          spacing: { before: 160, after: 100 },
+          children: [new TextRun({ text: "List of Tables", bold: true, font, size: sizeHalfPt })],
+        }),
+        ...extracted.tables.map(
+          (t) =>
+            new Paragraph({
+              spacing: { after: 100, line: 300 },
+              children: [
+                new TextRun({ text: `${t.label}: `, bold: true, font, size: sizeHalfPt }),
+                new TextRun({ text: `${t.title} (${t.chapterLabel})`, font, size: sizeHalfPt }),
+              ],
+            })
+        )
+      );
+    }
+
+    if (extracted.figures.length > 0) {
+      children.push(
+        new Paragraph({
+          spacing: { before: 180, after: 100 },
+          children: [new TextRun({ text: "List of Figures", bold: true, font, size: sizeHalfPt })],
+        }),
+        ...extracted.figures.map(
+          (f) =>
+            new Paragraph({
+              spacing: { after: 100, line: 300 },
+              children: [
+                new TextRun({ text: `${f.label}: `, bold: true, font, size: sizeHalfPt }),
+                new TextRun({ text: `${f.title} (${f.chapterLabel})`, font, size: sizeHalfPt }),
+              ],
+            })
+        )
+      );
+    }
+
+    if (extracted.tables.length === 0 && extracted.figures.length === 0) {
+      children.push(
+        new Paragraph({
+          spacing: { after: 160, line: lineTwips },
+          children: [
+            new TextRun({
+              text: `No numbered tables or figures were recorded in the exported ${useChapters ? "chapters" : "sections"}.`,
+              font,
+              size: sizeHalfPt,
+            }),
+          ],
+        })
+      );
+    }
+
+    children.push(new Paragraph({ children: [new PageBreak()] }));
+  }
+
   doc.chapters.forEach((ch, idx) => {
     if (idx > 0 && useChapters) {
       children.push(new Paragraph({ children: [new PageBreak()] }));
@@ -396,6 +676,22 @@ export async function buildThesisDocx(
           })
       )
     );
+
+    if (fm.appendices && doc.appendicesMarkdown?.trim()) {
+      children.push(
+        new Paragraph({ children: [new PageBreak()] }),
+        headingParagraph(1, "Appendices", headingLayout),
+        ...markdownToDocxBlocks(
+          doc.appendicesMarkdown,
+          font,
+          sizeHalfPt,
+          lineTwips,
+          headingLayout,
+          doc.resolvedFigures,
+          useChapters
+        )
+      );
+    }
   }
 
   const pageSpec = getPageSizeSpec(doc.formatting.pageSize);

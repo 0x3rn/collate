@@ -39,6 +39,15 @@ function extractFirstJsonObject(raw: string): string | null {
   return raw.slice(start, end + 1);
 }
 
+function normalizeTopicForQueries(topic: string): string {
+  return topic
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/([A-Za-z0-9])\(/g, "$1 (")
+    .replace(/\)([A-Za-z0-9])/g, ") $1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function tokenizeTopic(topic: string): string[] {
   const stopWords = new Set([
     "the",
@@ -57,8 +66,13 @@ function tokenizeTopic(topic: string): string[] {
     "effect",
     "effects",
     "role",
+    "during",
+    "using",
+    "among",
+    "between",
+    "based",
   ]);
-  return topic
+  return normalizeTopicForQueries(topic)
     .toLowerCase()
     .replace(/[^a-z0-9\s-]/g, " ")
     .split(/\s+/)
@@ -234,7 +248,10 @@ export async function planResearchQueries(
     '    { "query": "search query", "intent": "scholarly|systematic_review|case_study|statistics|web", "subtopic": "matching subtopic" }',
     "  ]",
     "}",
-    "Generate 18 to 30 diverse queries including systematic review, case study, empirical study, and statistics phrasing.",
+    "Generate 18 to 30 diverse, domain-specific queries including systematic review, empirical study, methodology, and outcome phrasing.",
+    "Normalize typos or glued scientific names in queries (for example split 'BETAVULGARIS(BEETROOT)' into 'Beta vulgaris' and 'beetroot').",
+    "Every query MUST retain at least two substantive domain terms from the topic (never emit vague filler queries like 'research methodology statistics').",
+    "Prefer scholarly synonyms, biochemical/technical terms, and standard literature phrasing so scholarly databases return directly relevant papers.",
     "Never include prose outside the JSON object.",
   ].join("\n");
 

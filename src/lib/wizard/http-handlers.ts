@@ -42,6 +42,8 @@ export interface SerializedWizardState {
     spelling: HydratedWizardState["settings"]["spelling"];
     isExperimental: boolean;
     experimentalDataMode: HydratedWizardState["settings"]["experimentalDataMode"];
+    writingComplexity: HydratedWizardState["settings"]["writingComplexity"];
+    studyArchetype: HydratedWizardState["settings"]["studyArchetype"];
     useChapters: boolean;
     frontMatter: HydratedWizardState["settings"]["frontMatter"];
     cover: HydratedWizardState["settings"]["cover"];
@@ -117,6 +119,8 @@ export function serializeWizardState(state: HydratedWizardState): SerializedWiza
       spelling: state.settings.spelling,
       isExperimental: state.settings.isExperimental,
       experimentalDataMode: state.settings.experimentalDataMode,
+      writingComplexity: state.settings.writingComplexity,
+      studyArchetype: state.settings.studyArchetype,
       useChapters: state.settings.useChapters,
       frontMatter: state.settings.frontMatter,
       cover: state.settings.cover,

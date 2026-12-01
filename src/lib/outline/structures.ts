@@ -1,5 +1,7 @@
 import type { ChapterType } from "@/config/outline";
-import type { ProjectType } from "@/db/schema";
+import { STUDY_ARCHETYPES, type ProjectType, type StudyArchetype } from "@/db/schema";
+
+export { STUDY_ARCHETYPES, type StudyArchetype };
 
 export interface StructureFrontMatterDefaults {
   coverPage: boolean;
@@ -21,11 +23,51 @@ export interface StructuralUnitTemplate {
   sections: string[];
 }
 
+export type ResolvedStudyArchetype = Exclude<StudyArchetype, "auto">;
+
 export interface StructureSelectionInput {
   type: ProjectType;
   isExperimental: boolean;
   useChapters: boolean;
   level?: string | null;
+  title?: string | null;
+  field?: string | null;
+  studyArchetype?: StudyArchetype | null;
+}
+
+const LAB_EXPERIMENT_SIGNAL_RE =
+  /\b(wistar|rats?|mice|mouse|albino|guinea\s+pigs?|rabbits?|broilers?|poultry|assay|biomarkers?|oxidative\s+stress|malondialdehyde|mda|catalase|superoxide\s+dismutase|histopatholog\w*|biochem\w*|pharmacolog\w*|toxicolog\w*|h(?:a)?ematolog\w*|microbiolog\w*|antimicrobial|antibacterial|phytochem\w*|aqueous\s+extract|ethanolic?\s+extract|plant\s+extract|in\s+vitro|in\s+vivo|serum|plasma|hepatic|hepatoprotect\w*|renal|nephro\w*|enzyme|cell\s+line|culture\s+media|titration|spectrophotometr\w*|chromatograph\w*|beetroot|beta\s*vulgaris|dry\s+gin\s+administration|dosage|clinical\s+trial|specimen|physiolog\w*)\b/i;
+
+const TECHNICAL_ENGINEERING_SIGNAL_RE =
+  /\b(avo|amplitude\s+versus\s+offset|seismic|velocity\s+estimation|reservoir|geophysic\w*|petrophysic\w*|algorithm\w*|machine\s+learning|deep\s+learning|neural\s+network|classifier|clinical\s+decision\s+support|ai[- ]driven|software\s+architecture|microgrid|photovoltaic|solar\s+panel|inverter|circuit|microcontroller|iot|sensor\s+network|antenna|concrete\s+strength|structural\s+analysis|finite\s+element|cfd|simulation|benchmark|latency|throughput|cryptograph\w*|blockchain|cybersecurity|network\s+protocol|compiler|robotics)\b/i;
+
+/**
+ * Resolves the methodological archetype for a project from explicit user choice or
+ * topic/field cues so chapter blueprints and writing contracts match the discipline.
+ */
+export function resolveStudyArchetype(input: {
+  isExperimental: boolean;
+  explicitArchetype?: StudyArchetype | null;
+  title?: string | null;
+  field?: string | null;
+}): ResolvedStudyArchetype {
+  if (!input.isExperimental) return "literature_review";
+  if (input.explicitArchetype && input.explicitArchetype !== "auto") {
+    return input.explicitArchetype === "literature_review"
+      ? "survey_empirical"
+      : input.explicitArchetype;
+  }
+
+  const combined = `${input.title ?? ""} ${input.field ?? ""}`.trim();
+  if (!combined) return "survey_empirical";
+
+  if (LAB_EXPERIMENT_SIGNAL_RE.test(combined)) {
+    return "lab_experiment";
+  }
+  if (TECHNICAL_ENGINEERING_SIGNAL_RE.test(combined)) {
+    return "technical_engineering";
+  }
+  return "survey_empirical";
 }
 
 export function defaultUseChaptersForType(type: ProjectType): boolean {
@@ -118,6 +160,12 @@ export function getDefaultStructureForWork(
   if (type === "assignment") return [];
 
   const unitWord = useChapters ? "chapter" : "section";
+  const archetype = resolveStudyArchetype({
+    isExperimental,
+    explicitArchetype: input.studyArchetype,
+    title: input.title,
+    field: input.field,
+  });
 
   // 1. RESEARCH PAPER
   if (type === "research") {
@@ -465,7 +513,136 @@ export function getDefaultStructureForWork(
       ];
     }
 
-    // project + experimental
+    // project + experimental: choose discipline-appropriate blueprint
+    if (archetype === "lab_experiment") {
+      return [
+        {
+          number: 1,
+          title: "Introduction",
+          chapterType: "introduction",
+          purpose: `This ${unitWord} will introduce the experimental background, problem statement, aim and objectives, hypotheses, significance, scope, and organization of the study.`,
+          sections: [
+            "Background of the study",
+            "Statement of the problem",
+            "Aim and objectives",
+            "Research hypotheses",
+            "Significance of the study",
+            "Scope of the study",
+            useChapters ? "Structure of the work" : "Structure of the report",
+          ],
+        },
+        {
+          number: 2,
+          title: "Literature Review",
+          chapterType: "literature_review",
+          purpose: `This ${unitWord} will review biological, biochemical, and empirical scholarship relevant to the experimental subject and identify the gap addressed by this investigation.`,
+          sections: [
+            "Conceptual overview",
+            "Mechanistic and biological background",
+            "Review of related empirical studies",
+            "Summary of literature and research gap",
+          ],
+        },
+        {
+          number: 3,
+          title: "Materials and Methods",
+          chapterType: "methodology",
+          purpose: `This ${unitWord} will detail the experimental materials, sample or extract preparation, experimental design and grouping, assay procedures, statistical methods, and ethical safeguards.`,
+          sections: [
+            "Materials, reagents, and equipment",
+            "Collection and preparation of test materials",
+            "Experimental design and grouping",
+            "Experimental protocol and sample collection",
+            "Analytical and assay procedures",
+            "Statistical analysis and ethical considerations",
+          ],
+        },
+        {
+          number: 4,
+          title: "Results",
+          chapterType: "results",
+          purpose: `This ${unitWord} will present verified experimental findings clearly by parameter with well-structured tables and direct group comparisons.`,
+          sections: [
+            "Overview of experimental observations",
+            "Primary parameter findings",
+            "Comparative analysis across experimental groups",
+          ],
+        },
+        {
+          number: 5,
+          title: "Discussion, Conclusion and Recommendations",
+          chapterType: "conclusion",
+          purpose: `This ${unitWord} will interpret the experimental findings against prior studies, state clear conclusions, and provide focused recommendations.`,
+          sections: ["Discussion of findings", "Conclusion", "Recommendations"],
+        },
+      ];
+    }
+
+    if (archetype === "technical_engineering") {
+      return [
+        {
+          number: 1,
+          title: "Introduction",
+          chapterType: "introduction",
+          purpose: `This ${unitWord} will introduce the technical problem context, objectives, scope, significance, and organization of the study.`,
+          sections: [
+            "Background of the study",
+            "Statement of the problem",
+            "Aim and objectives",
+            "Scope and limitations",
+            "Significance of the study",
+            useChapters ? "Structure of the work" : "Structure of the report",
+          ],
+        },
+        {
+          number: 2,
+          title: "Literature Review",
+          chapterType: "literature_review",
+          purpose: `This ${unitWord} will review foundational theories, existing technical methods or systems, and current performance gaps.`,
+          sections: [
+            "Theoretical and technical foundations",
+            "Review of existing methods and systems",
+            "Comparative critique and research gap",
+          ],
+        },
+        {
+          number: 3,
+          title: "Methodology and Technical Workflow",
+          chapterType: "methodology",
+          purpose: `This ${unitWord} will describe the dataset or system requirements, technical architecture or mathematical formulation, processing workflow, and validation criteria.`,
+          sections: [
+            "Study dataset or system requirements",
+            "Architecture, model formulation, or data conditioning",
+            "Analytical and processing workflow",
+            "Validation metrics and uncertainty analysis",
+          ],
+        },
+        {
+          number: 4,
+          title: "Results and Analysis",
+          chapterType: "results",
+          purpose: `This ${unitWord} will present observed outputs, evaluate performance across test conditions, and interpret technical findings against published benchmarks.`,
+          sections: [
+            "Baseline outputs and observations",
+            "Comparative performance and sensitivity analysis",
+            "Discussion of technical findings",
+          ],
+        },
+        {
+          number: 5,
+          title: "Conclusion and Recommendations",
+          chapterType: "conclusion",
+          purpose: `This ${unitWord} will synthesize the main technical outcomes, state conclusions, and recommend future improvements.`,
+          sections: [
+            "Summary of technical findings",
+            "Conclusion",
+            "Recommendations and future work",
+          ],
+        },
+      ];
+    }
+
+    // project + experimental (survey / social-science default)
     return [
       {
         number: 1,
@@ -621,6 +798,153 @@ export function getDefaultStructureForWork(
   }
 
   // thesis + experimental
+  if (archetype === "lab_experiment") {
+    return [
+      {
+        number: 1,
+        title: "Introduction",
+        chapterType: "introduction",
+        purpose: `This ${unitWord} will establish the experimental background, problem statement, aim and objectives, hypotheses, significance, scope, and thesis structure.`,
+        sections: [
+          "Background of the study",
+          "Statement of the problem",
+          "Aim and objectives",
+          "Research hypotheses",
+          "Significance of the study",
+          "Scope and delimitations",
+          "Structure of the thesis",
+        ],
+      },
+      {
+        number: 2,
+        title: "Literature Review",
+        chapterType: "literature_review",
+        purpose: `This ${unitWord} will synthesize conceptual, mechanistic, and empirical literature to frame the experimental gap.`,
+        sections: [
+          "Conceptual overview",
+          "Mechanistic and biological background",
+          "Review of related empirical studies",
+          "Summary of research gap",
+        ],
+      },
+      {
+        number: 3,
+        title: "Materials and Methods",
+        chapterType: "methodology",
+        purpose: `This ${unitWord} will detail the experimental materials, sample or extract preparation, experimental grouping, assay protocols, statistical methods, and ethical safeguards.`,
+        sections: [
+          "Materials, reagents, and equipment",
+          "Collection and preparation of test materials",
+          "Experimental design and grouping",
+          "Experimental protocol and sample collection",
+          "Analytical and assay procedures",
+          "Statistical analysis and ethical considerations",
+        ],
+      },
+      {
+        number: 4,
+        title: "Results",
+        chapterType: "results",
+        purpose: `This ${unitWord} will present verified experimental measurements clearly by parameter with well-structured tables and direct group comparisons.`,
+        sections: [
+          "Overview of experimental observations",
+          "Primary parameter findings",
+          "Comparative analysis across experimental groups",
+        ],
+      },
+      {
+        number: 5,
+        title: "Discussion",
+        chapterType: "discussion",
+        purpose: `This ${unitWord} will interpret experimental findings against prior literature, explain biological mechanisms, and address study limitations.`,
+        sections: [
+          "Interpretation against prior literature",
+          "Mechanistic and practical implications",
+          "Study limitations",
+        ],
+      },
+      {
+        number: 6,
+        title: "Conclusion and Recommendations",
+        chapterType: "conclusion",
+        purpose: `This ${unitWord} will state conclusions, present actionable recommendations, and outline directions for further investigation.`,
+        sections: ["Conclusion", "Recommendations", "Suggestions for further research"],
+      },
+    ];
+  }
+
+  if (archetype === "technical_engineering") {
+    return [
+      {
+        number: 1,
+        title: "Introduction",
+        chapterType: "introduction",
+        purpose: `This ${unitWord} will introduce the technical context, problem statement, objectives, scope, significance, and thesis structure.`,
+        sections: [
+          "Background of the study",
+          "Statement of the problem",
+          "Aim and objectives",
+          "Scope and delimitations",
+          "Significance of the study",
+          "Structure of the thesis",
+        ],
+      },
+      {
+        number: 2,
+        title: "Literature Review",
+        chapterType: "literature_review",
+        purpose: `This ${unitWord} will review theoretical foundations, existing technical architectures or analytical methods, and open limitations.`,
+        sections: [
+          "Theoretical and technical foundations",
+          "Review of existing methods and systems",
+          "Comparative critique and research gap",
+        ],
+      },
+      {
+        number: 3,
+        title: "Methodology and Technical Workflow",
+        chapterType: "methodology",
+        purpose: `This ${unitWord} will describe dataset or system requirements, model formulation, processing workflow, and validation strategy.`,
+        sections: [
+          "Study dataset or system requirements",
+          "Architecture, model formulation, or data conditioning",
+          "Analytical and processing workflow",
+          "Validation metrics and uncertainty analysis",
+        ],
+      },
+      {
+        number: 4,
+        title: "Results and Evaluation",
+        chapterType: "results",
+        purpose: `This ${unitWord} will present verified technical outputs, benchmarks, and sensitivity analyses objectively.`,
+        sections: [
+          "Baseline outputs and observations",
+          "Comparative performance and sensitivity analysis",
+          "Error and robustness evaluation",
+        ],
+      },
+      {
+        number: 5,
+        title: "Discussion",
+        chapterType: "discussion",
+        purpose: `This ${unitWord} will interpret technical outcomes against prior published work and examine engineering implications and constraints.`,
+        sections: [
+          "Interpretation against prior benchmarks",
+          "Engineering and practical implications",
+          "Methodological limitations",
+        ],
+      },
+      {
+        number: 6,
+        title: "Conclusion and Recommendations",
+        chapterType: "conclusion",
+        purpose: `This ${unitWord} will state final conclusions, contributions, and recommendations for future technical work.`,
+        sections: ["Conclusion", "Recommendations", "Directions for further research"],
+      },
+    ];
+  }
+
+  // thesis + experimental (survey / social-science default)
   return [
     {
       number: 1,
@@ -735,14 +1059,25 @@ export function isAutoGeneratedDefaultChapters(titles: string[]): boolean {
   }
 
   const workTypes: ProjectType[] = ["project", "research", "thesis"];
+  const archetypes: StudyArchetype[] = [
+    "survey_empirical",
+    "lab_experiment",
+    "technical_engineering",
+    "literature_review",
+  ];
   for (const type of workTypes) {
     for (const isExperimental of [false, true]) {
       for (const useChapters of [false, true]) {
-        const candidate = getDefaultStructureForWork({ type, isExperimental, useChapters }).map(
-          (u) => u.title
-        );
-        if (normalizeTitleSequence(candidate) === sig) {
-          return true;
+        for (const studyArchetype of archetypes) {
+          const candidate = getDefaultStructureForWork({
+            type,
+            isExperimental,
+            useChapters,
+            studyArchetype,
+          }).map((u) => u.title);
+          if (normalizeTitleSequence(candidate) === sig) {
+            return true;
+          }
         }
       }
     }

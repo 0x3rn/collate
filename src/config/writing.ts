@@ -15,6 +15,6 @@ export const WRITING_CONFIG = {
     sectionRevisionSpendCapUsd: 0.75,
     maxCsvBytes: 5 * 1024 * 1024,
     maxCsvRows: 20_000,
-    topPassagesPerSection: 8,
+    topPassagesPerSection: 10,
   },
 } as const;

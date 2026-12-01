@@ -849,6 +849,24 @@ export function ChapterReaderClient({ initial }: { initial: ChapterReaderInitial
                         ))}
                       </ul>
                     );
+                  } else if (block.type === "ordered_list") {
+                    blockNode = (
+                      <ol
+                        key={block.id}
+                        className="list-decimal pl-5 flex flex-col gap-2 text-base text-[var(--neutral-800)] leading-[1.7]"
+                      >
+                        {block.items.map((item, liIdx) => (
+                          <li key={liIdx}>
+                            {renderParagraphWithCitations(
+                              item,
+                              citationByKey,
+                              activeCitationClusters,
+                              setInspectedCitations
+                            )}
+                          </li>
+                        ))}
+                      </ol>
+                    );
                   } else if (block.type === "blockquote") {
                     blockNode = (
                       <blockquote

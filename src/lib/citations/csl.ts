@@ -60,6 +60,60 @@ const INSTITUTIONAL_KEYWORDS = [
   "world health",
 ];
 
+const NAME_SUFFIX_RE = /^(?:jr|sr|ii|iii|iv|v|phd|md|dds|rn|esq)\.?$/i;
+
+/**
+ * Expands compact uppercase initials such as "WT" or "E.A." into space-separated initials
+ * ("W T" / "E A") so every formatter outputs "W. T." (APA/Harvard) or "WT" (Vancouver).
+ */
+function expandCompactInitials(token: string): string {
+  const letters = token.replace(/\./g, "").trim();
+  if (/^[A-Z]{2,4}$/.test(letters)) {
+    return letters.split("").join(" ");
+  }
+  return token.trim();
+}
+
+/**
+ * Detects PubMed / Europe PMC "Surname INITIALS" strings without a comma
+ * (e.g. "Alharbi WT", "Lee L", "Okafor C", "Al-Mansoor SA", "de Silva R.K.").
+ */
+function looksLikeTrailingInitials(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed || NAME_SUFFIX_RE.test(trimmed)) return false;
+  return /^(?:[A-Z]{1,4}|(?:[A-Z]\.){1,4}|[A-Z]-[A-Z])$/.test(trimmed);
+}
+
+/**
+ * Repairs legacy CSL author records that were previously stored inverted from PubMed
+ * "Surname INITIALS" strings (e.g. `{ family: "WT", given: "Alharbi" }` -> `{ family: "Alharbi", given: "W T" }`).
+ */
+export function repairInvertedPubMedAuthor(author: CslAuthor): CslAuthor {
+  if ("literal" in author) return author;
+  const family = author.family.trim();
+  const given = author.given?.trim() ?? "";
+  if (!given) return author;
+
+  // Strictly all-caps 1–3 ASCII initials in `family`, paired with a mixed-case surname in `given`
+  // (real 2-letter surnames like "Ni", "Li", "Wu", "Yu" have lowercase letters and never match).
+  const isAllCapsInitials = /^(?:[A-Z]{1,3}|(?:[A-Z]\.){1,3})$/.test(family);
+  const givenHasLowercase = /[a-z]/.test(given);
+  const givenWords = given.split(/\s+/).filter(Boolean);
+  const givenLooksLikeSurname =
+    givenHasLowercase &&
+    given.length >= 2 &&
+    givenWords.length <= 2 &&
+    !givenWords.some((w) => /^(?:[A-Z]\.?){1,3}$/.test(w));
+
+  if (isAllCapsInitials && givenLooksLikeSurname) {
+    return {
+      family: given,
+      given: expandCompactInitials(family),
+    };
+  }
+  return author;
+}
+
 export function parseAuthorToCsl(rawName: string): CslAuthor {
   const clean = rawName.trim();
   const lower = clean.toLowerCase();
@@ -72,7 +126,9 @@ export function parseAuthorToCsl(rawName: string): CslAuthor {
     const [family, ...rest] = clean.split(",");
     const given = rest.join(" ").trim();
     if (family?.trim()) {
-      return given ? { family: family.trim(), given } : { family: family.trim() };
+      return given
+        ? { family: family.trim(), given: expandCompactInitials(given) }
+        : { family: family.trim() };
     }
   }
 
@@ -81,8 +137,17 @@ export function parseAuthorToCsl(rawName: string): CslAuthor {
     return { literal: parts[0]! };
   }
 
-  const family = parts[parts.length - 1]!;
-  const given = parts.slice(0, -1).join(" ");
+  const last = parts[parts.length - 1]!;
+  const preceding = parts.slice(0, -1).join(" ");
+  if (looksLikeTrailingInitials(last) && /[a-z]/.test(preceding)) {
+    return {
+      family: preceding,
+      given: expandCompactInitials(last),
+    };
+  }
+
+  const family = last;
+  const given = preceding;
   return { family, given };
 }
 
@@ -151,7 +216,7 @@ export function generateUniqueCiteKey(
   } else if (source.publisher?.trim()) {
     baseSlug = source.publisher.trim().split(/\s+/)[0] ?? "source";
   } else {
-    baseSlug = source.title.trim().split(/\s+/)[0] ?? "source";
+    baseSlug = cleanSourceTitle(source.title).split(/\s+/)[0] ?? "source";
   }
 
   const cleanSlug =

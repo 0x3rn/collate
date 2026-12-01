@@ -18,6 +18,62 @@ function classifyWebSourceType(url: string): SourceType {
   }
 }
 
+function normalizeWebCandidate(item: {
+  url: string;
+  title: string;
+  content?: string;
+  published?: string;
+  connectorName: "tavily" | "brave";
+  now: Date;
+}): RawSourceCandidate | null {
+  let url = item.url.trim();
+  let title = item.title.trim();
+  if (!url || !title) return null;
+
+  // Canonicalize raw arXiv PDF URLs to /abs/ so deduplication merges with arXiv API metadata
+  // instead of creating authorless PDF filename citations like "(RevECIPeru2025.0008 n.d.)".
+  const arxivPdfMatch = url.match(
+    /^https?:\/\/arxiv\.org\/pdf\/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)(?:\.pdf)?/i
+  );
+  let sourceType = classifyWebSourceType(url);
+  let openAccessPdfUrl: string | null = null;
+  if (arxivPdfMatch?.[1]) {
+    // Skip opaque PDF-filename titles (e.g. "RevECIPeru2025.0008") from web search; arXiv API supplies clean metadata.
+    if (!/\s/.test(title) && /[0-9]/.test(title)) {
+      return null;
+    }
+    openAccessPdfUrl = `https://arxiv.org/pdf/${arxivPdfMatch[1]}`;
+    url = `https://arxiv.org/abs/${arxivPdfMatch[1]}`;
+    sourceType = "preprint";
+  }
+
+  // Extract trailing author from Academia.edu / ResearchGate page titles ("An AVO analysis project | D. Lumley")
+  const authors: string[] = [];
+  const pipeAuthorMatch = title.match(
+    /^(.{12,}?)\s*\|\s*([A-Z](?:\.[A-Z]?\.?\s+|\w+\s+)[A-Z][a-zA-Z'-]{1,25})$/
+  );
+  if (pipeAuthorMatch?.[1] && pipeAuthorMatch[2]) {
+    title = pipeAuthorMatch[1].trim();
+    authors.push(pipeAuthorMatch[2].trim());
+  }
+
+  return {
+    url,
+    doi: null,
+    title,
+    authors,
+    year: parseSafeYear(item.published),
+    publisher: null,
+    venue: null,
+    sourceType,
+    connectorName: item.connectorName,
+    citationCount: null,
+    abstractText: item.content?.trim() || null,
+    openAccessPdfUrl,
+    retrievedAt: item.now,
+  };
+}
+
 export const tavilyConnector: SourceConnector = {
   name: "tavily",
   kind: "web",
@@ -49,25 +105,15 @@ export const tavilyConnector: SourceConnector = {
 
     const out: RawSourceCandidate[] = [];
     for (const item of data.results ?? []) {
-      const url = item.url?.trim();
-      const title = item.title?.trim();
-      if (!url || !title) continue;
-
-      out.push({
-        url,
-        doi: null,
-        title,
-        authors: [],
-        year: parseSafeYear(item.published_date),
-        publisher: null,
-        venue: null,
-        sourceType: classifyWebSourceType(url),
+      const candidate = normalizeWebCandidate({
+        url: item.url ?? "",
+        title: item.title ?? "",
+        content: item.content,
+        published: item.published_date,
         connectorName: "tavily",
-        citationCount: null,
-        abstractText: item.content?.trim() || null,
-        openAccessPdfUrl: null,
-        retrievedAt: opts.now,
+        now: opts.now,
       });
+      if (candidate) out.push(candidate);
     }
 
     return out;
@@ -105,25 +151,15 @@ export const braveSearchConnector: SourceConnector = {
 
     const out: RawSourceCandidate[] = [];
     for (const item of data.web?.results ?? []) {
-      const targetUrl = item.url?.trim();
-      const title = item.title?.trim();
-      if (!targetUrl || !title) continue;
-
-      out.push({
-        url: targetUrl,
-        doi: null,
-        title,
-        authors: [],
-        year: parseSafeYear(item.page_age),
-        publisher: null,
-        venue: null,
-        sourceType: classifyWebSourceType(targetUrl),
+      const candidate = normalizeWebCandidate({
+        url: item.url ?? "",
+        title: item.title ?? "",
+        content: item.description,
+        published: item.page_age,
         connectorName: "brave",
-        citationCount: null,
-        abstractText: item.description?.trim() || null,
-        openAccessPdfUrl: null,
-        retrievedAt: opts.now,
+        now: opts.now,
       });
+      if (candidate) out.push(candidate);
     }
 
     return out;

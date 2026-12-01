@@ -341,7 +341,18 @@ export async function runResearchSweepOrchestration(
         });
         totalUnpaywallEnriched += unpaywallStats.enriched;
 
-        for (const candidate of deduped) {
+        // Score and rank candidates BEFORE inserting and fetching so high-relevance scholarly
+        // sources are always fetched first and off-topic noise never starves the fetch budget.
+        const preScored = scoreAndRankSources(
+          deduped,
+          planOutput.topic,
+          planOutput.subtopics,
+          now.getUTCFullYear()
+        );
+        const strongRelevantCount = preScored.filter((c) => c.relevanceScore >= 12).length;
+        const minFetchRelevance = strongRelevantCount >= 10 ? 12 : 0;
+
+        for (const candidate of preScored) {
           if (candidate.doi && existingByDoi.has(candidate.doi)) continue;
           if (existingByUrl.has(candidate.canonicalUrl)) continue;
           if (
@@ -351,6 +362,11 @@ export async function runResearchSweepOrchestration(
             continue;
           }
 
+          // When we already have at least 10 on-topic candidates, drop off-topic noise completely
+          // so irrelevant papers never consume fetch slots or pollute the Sources library.
+          if (candidate.relevanceScore < minFetchRelevance) {
+            continue;
+          }
           const sourceId = `src_${crypto.randomUUID()}`;
           await deps.db.insert(sources).values({
             id: sourceId,
@@ -369,8 +385,8 @@ export async function runResearchSweepOrchestration(
             sourceType: candidate.sourceType,
             connectorName: candidate.connectorName,
             citationCount: candidate.citationCount,
-            credibilityScore: 0,
-            relevanceScore: 0,
+            credibilityScore: candidate.credibilityScore,
+            relevanceScore: candidate.relevanceScore,
             accessStatus: candidate.accessStatus,
             fetchStatus: "pending",
             abstractText: candidate.abstractText,
@@ -454,11 +470,22 @@ export async function runResearchSweepOrchestration(
 
     for (let batchIndex = 0; batchIndex < totalBatches; batchIndex++) {
       const batchResult = await steps.fetchBatch(batchIndex, async () => {
-        const pendingRows = await deps.db
+        const allPending = await deps.db
           .select()
           .from(sources)
-          .where(and(eq(sources.projectId, payload.projectId), eq(sources.fetchStatus, "pending")))
-          .limit(batchSize);
+          .where(and(eq(sources.projectId, payload.projectId), eq(sources.fetchStatus, "pending")));
+
+        // Always fetch the most relevant, credible, author-backed sources first rather than
+        // arbitrary connector insertion order.
+        const pendingRows = allPending
+          .sort((a, b) => {
+            const hasAuthA = a.authorsJson && a.authorsJson !== "[]" ? 6 : 0;
+            const hasAuthB = b.authorsJson && b.authorsJson !== "[]" ? 6 : 0;
+            const rankA = a.relevanceScore * 0.65 + a.credibilityScore * 0.35 + hasAuthA;
+            const rankB = b.relevanceScore * 0.65 + b.credibilityScore * 0.35 + hasAuthB;
+            return rankB - rankA;
+          })
+          .slice(0, batchSize);
 
         let fetchedInBatch = 0;
         let passagesCreated = 0;

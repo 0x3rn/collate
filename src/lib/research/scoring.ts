@@ -94,6 +94,16 @@ export function scoreSourceCredibility(
     score += 4;
   }
 
+  // Demote authorless web aggregator scrapes (e.g. Academia.edu / ResearchGate HTML pages
+  // with no author metadata) so real indexed scholarly records always outrank them.
+  if (
+    source.sourceType === "web" &&
+    source.authors.length === 0 &&
+    hostMatchesList(host, ["academia.edu", "researchgate.net"])
+  ) {
+    score -= 10;
+  }
+
   return Math.max(0, Math.min(100, Math.round(score)));
 }
 

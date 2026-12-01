@@ -424,8 +424,10 @@ describe("Word (.docx) page count layout", () => {
     expect(estimatePageCountFromDocxXml(doc(A4, para(20), image(5400)))).toBe(2);
   });
 
-  it("counts a full export: cover, abstract, each chapter and references on their own pages", async () => {
-    expect(estimatePageCountFromDocxBytes(await buildThesisDocx(SAMPLE_DOC))).toBe(5);
+  it("counts a full export: cover, acknowledgements, abstract, ToC, each chapter and references on their own pages", async () => {
+    // DEFAULT_FRONT_MATTER enables coverPage, acknowledgements, abstract, and tableOfContents (4)
+    // plus 2 chapters + 1 references = 7 pages.
+    expect(estimatePageCountFromDocxBytes(await buildThesisDocx(SAMPLE_DOC))).toBe(7);
     expect(
       estimatePageCountFromDocxBytes(
         await buildThesisDocx(SAMPLE_DOC, { includeFrontMatter: false })

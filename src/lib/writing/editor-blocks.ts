@@ -21,6 +21,7 @@ export type ChapterDocBlock =
   | { id: string; type: "heading"; level: 1 | 2 | 3 | 4; text: string }
   | { id: string; type: "paragraph"; text: string }
   | { id: string; type: "bullet_list"; items: string[] }
+  | { id: string; type: "ordered_list"; items: string[] }
   | { id: string; type: "blockquote"; text: string }
   | { id: string; type: "table"; raw: string }
   | { id: string; type: "page_break" }
@@ -198,6 +199,22 @@ export function parseMarkdownToBlocks(markdown: string): ChapterDocBlock[] {
       continue;
     }
 
+    // Ordered list block (1. ..., 2. ..., or 1) ...)
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length) {
+        const t = lines[i]!.trim();
+        if (/^\d+[.)]\s+/.test(t)) {
+          items.push(t.replace(/^\d+[.)]\s+/, "").trim());
+          i++;
+        } else {
+          break;
+        }
+      }
+      blocks.push({ id: makeBlockId(blocks.length), type: "ordered_list", items });
+      continue;
+    }
+
     // Blockquote block
     if (trimmed.startsWith("> ")) {
       const quoteLines: string[] = [];
@@ -226,6 +243,7 @@ export function parseMarkdownToBlocks(markdown: string): ChapterDocBlock[] {
         /^#{1,6}\s+/.test(t) ||
         (t.startsWith("|") && t.endsWith("|")) ||
         /^[-*]\s+/.test(t) ||
+        /^\d+[.)]\s+/.test(t) ||
         t.startsWith("> ")
       ) {
         break;
@@ -271,6 +289,13 @@ export function serializeBlocksToMarkdown(blocks: ChapterDocBlock[]): string {
         }
         break;
       }
+      case "ordered_list": {
+        const cleanItems = block.items.map((item) => item.trim()).filter(Boolean);
+        if (cleanItems.length > 0) {
+          parts.push(cleanItems.map((item, idx) => `${idx + 1}. ${item}`).join("\n"));
+        }
+        break;
+      }
       case "blockquote": {
         const text = block.text.trim();
         if (text) parts.push(`> ${text}`);
@@ -308,6 +333,7 @@ function estimateBlockWordWeight(block: ChapterDocBlock, wordsPerPage: number): 
     case "blockquote":
       return block.text.trim().split(/\s+/).filter(Boolean).length;
     case "bullet_list":
+    case "ordered_list":
       return block.items.reduce(
         (sum, item) => sum + item.trim().split(/\s+/).filter(Boolean).length + 4,
         0
@@ -385,6 +411,7 @@ export function inlineMarkdownToEditableHtml(
 
       const escaped = escapeEditorHtml(part);
       return escaped
+        .replace(/`([^`]+)`/g, "$1")
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
         .replace(/\*([^*]+)\*/g, "<em>$1</em>");
     })

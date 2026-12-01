@@ -55,6 +55,18 @@ export type HeadingColor = (typeof HEADING_COLORS)[number];
 export const EXPERIMENTAL_DATA_MODES = ["user_provided", "published_benchmarks"] as const;
 export type ExperimentalDataMode = (typeof EXPERIMENTAL_DATA_MODES)[number];
 
+export const WRITING_COMPLEXITIES = ["simplified", "moderate", "advanced"] as const;
+export type WritingComplexity = (typeof WRITING_COMPLEXITIES)[number];
+
+export const STUDY_ARCHETYPES = [
+  "auto",
+  "lab_experiment",
+  "survey_empirical",
+  "technical_engineering",
+  "literature_review",
+] as const;
+export type StudyArchetype = (typeof STUDY_ARCHETYPES)[number];
+
 export const FEASIBILITY_VERDICTS = ["feasible", "not_feasible", "needs_refinement"] as const;
 export type FeasibilityVerdict = (typeof FEASIBILITY_VERDICTS)[number];
 
@@ -327,6 +339,10 @@ export const projectSettings = sqliteTable(
     experimentalDataMode: text("experimental_data_mode", { enum: EXPERIMENTAL_DATA_MODES })
       .notNull()
       .default("user_provided"),
+    writingComplexity: text("writing_complexity", { enum: WRITING_COMPLEXITIES })
+      .notNull()
+      .default("moderate"),
+    studyArchetype: text("study_archetype", { enum: STUDY_ARCHETYPES }).notNull().default("auto"),
     useChapters: integer("use_chapters", { mode: "boolean" }).notNull().default(true),
     frontMatterJson: text("front_matter_json").notNull(),
     coverJson: text("cover_json").notNull(),
@@ -613,6 +629,7 @@ export const projectMemory = sqliteTable("project_memory", {
   outlineLocked: integer("outline_locked", { mode: "boolean" }).notNull().default(false),
   chapterSummariesJson: text("chapter_summaries_json").notNull().default("[]"),
   glossaryJson: text("glossary_json").notNull().default("[]"),
+  abstractText: text("abstract_text"),
   styleNotes: text("style_notes"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });

@@ -8,7 +8,10 @@ import {
   HEADING_COLORS,
   PROJECT_TYPES,
   SPELLING_VARIANTS,
+  STUDY_ARCHETYPES,
+  WRITING_COMPLEXITIES,
   type ProjectType,
+  type StudyArchetype,
 } from "@/db/schema";
 import { defaultUseChaptersForType, getDefaultStructureForWork } from "@/lib/outline/structures";
 
@@ -45,9 +48,12 @@ export type FrontMatterToggles = z.infer<typeof FrontMatterTogglesSchema>;
 
 export const CoverDetailsSchema = z.object({
   authorName: z.string().trim().max(150).default(""),
+  matricNumber: z.string().trim().max(80).default(""),
   institution: z.string().trim().max(200).default(""),
+  faculty: z.string().trim().max(200).default(""),
   department: z.string().trim().max(200).default(""),
   supervisor: z.string().trim().max(150).default(""),
+  degreeStatement: z.string().trim().max(320).default(""),
   submissionDate: z.string().trim().max(60).default(""),
 });
 
@@ -73,6 +79,8 @@ export const WizardStep2TopicSchema = z.object({
   useChapters: z.boolean().optional(),
   isExperimental: z.boolean().optional().default(false),
   experimentalDataMode: z.enum(EXPERIMENTAL_DATA_MODES).optional().default("user_provided"),
+  writingComplexity: z.enum(WRITING_COMPLEXITIES).optional().default("moderate"),
+  studyArchetype: z.enum(STUDY_ARCHETYPES).optional().default("auto"),
   questions: z
     .array(
       z
@@ -184,9 +192,12 @@ export const DEFAULT_FRONT_MATTER: FrontMatterToggles = {
 
 export const DEFAULT_COVER_DETAILS: CoverDetails = {
   authorName: "",
+  matricNumber: "",
   institution: "",
+  faculty: "",
   department: "",
   supervisor: "",
+  degreeStatement: "",
   submissionDate: "",
 };
 
@@ -244,7 +255,14 @@ export function inferChapterTypeFromTitle(
 
 export function getDefaultChaptersForType(
   type: ProjectType,
-  options: { isExperimental?: boolean; useChapters?: boolean; level?: string | null } = {}
+  options: {
+    isExperimental?: boolean;
+    useChapters?: boolean;
+    level?: string | null;
+    title?: string | null;
+    field?: string | null;
+    studyArchetype?: StudyArchetype | null;
+  } = {}
 ): Array<{
   number: number;
   title: string;
@@ -259,6 +277,9 @@ export function getDefaultChaptersForType(
     isExperimental,
     useChapters,
     level: options.level,
+    title: options.title,
+    field: options.field,
+    studyArchetype: options.studyArchetype,
   }).map((item) => ({
     number: item.number,
     title: item.title,

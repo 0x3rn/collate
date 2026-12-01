@@ -1438,7 +1438,7 @@ export function ChapterRichEditor({
                       </button>
                     ) : null}
                   </div>
-                ) : block.type === "bullet_list" ? (
+                ) : block.type === "bullet_list" || block.type === "ordered_list" ? (
                   <div
                     onClick={() => setActiveIndex(idx)}
                     className={`rounded-[var(--radius-sm)] border p-3 flex flex-col gap-2 transition-colors ${
@@ -1447,68 +1447,122 @@ export function ChapterRichEditor({
                         : "border-[var(--neutral-200)]"
                     }`}
                   >
-                    <ul className="list-disc pl-5 flex flex-col gap-2">
-                      {block.items.map((item, itemIdx) => (
-                        <li key={itemIdx} className="text-sm text-[var(--neutral-800)]">
-                          <div className="flex items-start gap-2">
-                            <InlineEditableBlock
-                              blockId={`${block.id}_li_${itemIdx}`}
-                              value={item}
-                              citationClusters={citationClusters}
-                              singleKeyLabels={singleKeyLabels}
-                              ariaLabel={`Bullet item ${itemIdx + 1}`}
-                              onRegisterBlock={registerEditableBlock}
-                              onRegisterActive={(handle) => {
-                                activeEditableRef.current = handle;
-                              }}
-                              onFocusBlock={() => setActiveIndex(idx)}
-                              onShortcutFormat={applyInlineCommand}
-                              onChangeMarkdown={(nextItem) =>
-                                updateBlock(idx, (b) => {
-                                  if (b.type !== "bullet_list") return b;
-                                  const nextItems = b.items.map((it, i) =>
-                                    i === itemIdx ? nextItem : it
-                                  );
-                                  return { ...b, items: nextItems };
-                                })
-                              }
-                              className="flex-1 text-base leading-relaxed focus:outline-none"
-                            />
-                            {block.items.length > 1 ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateBlock(idx, (b) =>
-                                    b.type === "bullet_list"
-                                      ? {
-                                          ...b,
-                                          items: b.items.filter((_, i) => i !== itemIdx),
-                                        }
-                                      : b
-                                  )
+                    {block.type === "ordered_list" ? (
+                      <ol className="list-decimal pl-5 flex flex-col gap-2">
+                        {block.items.map((item, itemIdx) => (
+                          <li key={itemIdx} className="text-sm text-[var(--neutral-800)]">
+                            <div className="flex items-start gap-2">
+                              <InlineEditableBlock
+                                blockId={`${block.id}_li_${itemIdx}`}
+                                value={item}
+                                citationClusters={citationClusters}
+                                singleKeyLabels={singleKeyLabels}
+                                ariaLabel={`Numbered item ${itemIdx + 1}`}
+                                onRegisterBlock={registerEditableBlock}
+                                onRegisterActive={(handle) => {
+                                  activeEditableRef.current = handle;
+                                }}
+                                onFocusBlock={() => setActiveIndex(idx)}
+                                onShortcutFormat={applyInlineCommand}
+                                onChangeMarkdown={(nextItem) =>
+                                  updateBlock(idx, (b) => {
+                                    if (b.type !== "ordered_list") return b;
+                                    const nextItems = b.items.map((it, i) =>
+                                      i === itemIdx ? nextItem : it
+                                    );
+                                    return { ...b, items: nextItems };
+                                  })
                                 }
-                                className="text-xs text-[var(--neutral-400)] hover:text-[var(--error-text)] cursor-pointer"
-                              >
-                                ×
-                              </button>
-                            ) : null}
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
+                                className="flex-1 text-base leading-relaxed focus:outline-none"
+                              />
+                              {block.items.length > 1 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateBlock(idx, (b) =>
+                                      b.type === "ordered_list"
+                                        ? {
+                                            ...b,
+                                            items: b.items.filter((_, i) => i !== itemIdx),
+                                          }
+                                        : b
+                                    )
+                                  }
+                                  className="text-xs text-[var(--neutral-400)] hover:text-[var(--error-text)] cursor-pointer"
+                                >
+                                  ×
+                                </button>
+                              ) : null}
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <ul className="list-disc pl-5 flex flex-col gap-2">
+                        {block.items.map((item, itemIdx) => (
+                          <li key={itemIdx} className="text-sm text-[var(--neutral-800)]">
+                            <div className="flex items-start gap-2">
+                              <InlineEditableBlock
+                                blockId={`${block.id}_li_${itemIdx}`}
+                                value={item}
+                                citationClusters={citationClusters}
+                                singleKeyLabels={singleKeyLabels}
+                                ariaLabel={`Bullet item ${itemIdx + 1}`}
+                                onRegisterBlock={registerEditableBlock}
+                                onRegisterActive={(handle) => {
+                                  activeEditableRef.current = handle;
+                                }}
+                                onFocusBlock={() => setActiveIndex(idx)}
+                                onShortcutFormat={applyInlineCommand}
+                                onChangeMarkdown={(nextItem) =>
+                                  updateBlock(idx, (b) => {
+                                    if (b.type !== "bullet_list") return b;
+                                    const nextItems = b.items.map((it, i) =>
+                                      i === itemIdx ? nextItem : it
+                                    );
+                                    return { ...b, items: nextItems };
+                                  })
+                                }
+                                className="flex-1 text-base leading-relaxed focus:outline-none"
+                              />
+                              {block.items.length > 1 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateBlock(idx, (b) =>
+                                      b.type === "bullet_list"
+                                        ? {
+                                            ...b,
+                                            items: b.items.filter((_, i) => i !== itemIdx),
+                                          }
+                                        : b
+                                    )
+                                  }
+                                  className="text-xs text-[var(--neutral-400)] hover:text-[var(--error-text)] cursor-pointer"
+                                >
+                                  ×
+                                </button>
+                              ) : null}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                     <div className="flex items-center justify-between pt-1">
                       <button
                         type="button"
                         onClick={() =>
                           updateBlock(idx, (b) =>
-                            b.type === "bullet_list"
+                            b.type === "bullet_list" || b.type === "ordered_list"
                               ? { ...b, items: [...b.items, "New point"] }
                               : b
                           )
                         }
                         className="text-xs font-medium text-[var(--accent-600)] hover:underline cursor-pointer"
                       >
-                        + Add bullet item
+                        {block.type === "ordered_list"
+                          ? "+ Add numbered item"
+                          : "+ Add bullet item"}
                       </button>
                       <button
                         type="button"

@@ -15,6 +15,13 @@ import {
 import { keepWordsTogether } from "./keep-together";
 import { getPageSizeSpec } from "./page-sizes";
 import { formatUnitHeading } from "@/lib/outline/structures";
+import { buildUniversityCoverLayout, extractFiguresAndTablesFromChapters } from "./front-matter";
+
+export type ExportCoverDetails = Pick<
+  CoverDetails,
+  "authorName" | "institution" | "department" | "supervisor" | "submissionDate"
+> &
+  Partial<Pick<CoverDetails, "matricNumber" | "faculty" | "degreeStatement">>;
 
 export interface ExportFormattingSettings {
   font: string;
@@ -26,7 +33,7 @@ export interface ExportFormattingSettings {
   /** Colour of chapter titles and section headings. Defaults to black. */
   headingColor?: HeadingColor;
   frontMatter: FrontMatterToggles;
-  cover: CoverDetails;
+  cover: ExportCoverDetails;
 }
 
 export interface ExportChapterContent {
@@ -73,6 +80,7 @@ function lineHeightCss(spacing: LineSpacing): string {
 function formatInlineMarkdown(raw: string): string {
   const escaped = escapeHtml(keepWordsTogether(raw));
   return escaped
+    .replace(/`([^`]+)`/g, "$1")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\*([^*]+)\*/g, "<em>$1</em>");
 }
@@ -113,6 +121,14 @@ export function markdownToPrintHtml(
           "<ul>" +
             block.items.map((item) => `<li>${formatInlineMarkdown(item)}</li>`).join("") +
             "</ul>"
+        );
+        break;
+      }
+      case "ordered_list": {
+        htmlParts.push(
+          "<ol>" +
+            block.items.map((item) => `<li>${formatInlineMarkdown(item)}</li>`).join("") +
+            "</ol>"
         );
         break;
       }
@@ -214,6 +230,10 @@ function buildHeadingCss(fmt: ExportFormattingSettings, useChapters = true): str
 function buildPrintCss(fmt: ExportFormattingSettings, useChapters = true): string {
   const safeFont = escapeHtml(fmt.font);
   const pageSpec = getPageSizeSpec(fmt.pageSize);
+  const pageHeightMm = fmt.pageSize === "letter" ? 279 : 297;
+  // Exact printable cover height with an 8mm safety margin so the submission date
+  // can never spill onto Page 2 across A4 or US Letter at any margin setting.
+  const coverBoxHeightMm = Math.max(170, pageHeightMm - fmt.marginsMm * 2 - 8);
   return `
     @page {
       size: ${pageSpec.cssPageSize};
@@ -259,15 +279,50 @@ function buildPrintCss(fmt: ExportFormattingSettings, useChapters = true): strin
       word-break: break-word;
     }
     .cover-page {
-      min-height: 230mm;
+      box-sizing: border-box;
+      height: ${coverBoxHeightMm}mm;
+      max-height: ${coverBoxHeightMm}mm;
+      overflow: hidden;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
+      align-items: center;
       text-align: center;
-      padding: 18mm 0;
+      padding: 8mm 6mm;
+      page-break-inside: avoid;
+      break-inside: avoid;
     }
-    .cover-title { font-size: 20pt; font-weight: 700; line-height: 1.3; text-transform: uppercase; }
-    .cover-meta { font-size: 12pt; line-height: 1.8; }
+    .cover-title {
+      font-size: 17pt;
+      font-weight: 700;
+      line-height: 1.35;
+      text-transform: uppercase;
+      max-width: 96%;
+    }
+    .cover-by {
+      font-size: 11pt;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      margin-bottom: 4pt;
+    }
+    .cover-author {
+      font-size: 13pt;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .cover-matric {
+      font-size: 11.5pt;
+      font-weight: 600;
+      margin-top: 2pt;
+    }
+    .cover-statement {
+      font-size: 11.5pt;
+      line-height: 1.65;
+      max-width: 90%;
+    }
+    .cover-meta { font-size: 11.5pt; line-height: 1.65; }
+    .cover-institution { font-size: 12.5pt; font-weight: 700; text-transform: uppercase; }
+    .cover-date { font-size: 12pt; font-weight: 600; margin-top: 4pt; text-transform: uppercase; }
     ${buildHeadingCss(fmt, useChapters)}
     p { margin: 0 0 10pt 0; text-align: left; }
     p.blank-line { margin: 0 0 10pt 0; min-height: 1em; }
@@ -277,12 +332,13 @@ function buildPrintCss(fmt: ExportFormattingSettings, useChapters = true): strin
       border-left: 2pt solid #555555;
       font-size: ${Math.max(10, fmt.fontSizePt - 1)}pt;
     }
-    ul { margin: 0 0 10pt 18pt; padding: 0; }
+    ul, ol { margin: 0 0 10pt 18pt; padding: 0; }
     li { margin-bottom: 4pt; }
     table { width: 100%; border-collapse: collapse; margin: 12pt 0; font-size: 10pt; line-height: 1.35; }
     th, td { border: 0.75pt solid #444444; padding: 5pt 7pt; text-align: left; }
     th { background: #f2f2f2; font-weight: 700; }
-    .toc-row { display: flex; justify-content: space-between; border-bottom: 0.5pt dotted #888888; padding: 4pt 0; }
+    .toc-row { display: flex; justify-content: space-between; gap: 12pt; border-bottom: 0.5pt dotted #888888; padding: 4pt 0; }
+    .toc-subhead { font-size: 12pt; font-weight: 700; margin: 14pt 0 6pt 0; text-align: left; }
     .ref-item { padding-left: 12mm; text-indent: -12mm; margin-bottom: 8pt; overflow-wrap: anywhere; }
     /* Long links and identifiers wrap inside the margins instead of running off the page. */
     p, li, td, th, blockquote { overflow-wrap: break-word; }
@@ -295,17 +351,25 @@ export function buildFrontMatterHtml(doc: ThesisExportDocument, tocEntries: TocE
   const blocks: string[] = [];
 
   if (fm.coverPage) {
+    const layout = buildUniversityCoverLayout(doc);
     blocks.push(`<section class="cover-page">
+      <div class="cover-title">${escapeHtml(layout.titleUpper)}</div>
       <div class="cover-meta">
-        <div><strong>${escapeHtml(cover.institution || "[Institution Name]")}</strong></div>
-        ${cover.department ? `<div>${escapeHtml(cover.department)}</div>` : ""}
+        <div class="cover-by">BY</div>
+        <div class="cover-author">${escapeHtml(layout.authorName)}</div>
+        ${layout.matricNumber ? `<div class="cover-matric">${escapeHtml(layout.matricNumber)}</div>` : ""}
       </div>
-      <div class="cover-title">${escapeHtml(doc.projectTitle)}</div>
+      <div class="cover-statement">
+        <div>${escapeHtml(layout.submissionStatement)}</div>
+      </div>
       <div class="cover-meta">
-        <div><strong>${escapeHtml(cover.authorName || "[Author Name]")}</strong></div>
-        <div>${escapeHtml(doc.workTypeLabel)}${doc.level ? ` · ${escapeHtml(doc.level)}` : ""}</div>
-        ${cover.supervisor ? `<div>Supervisor: ${escapeHtml(cover.supervisor)}</div>` : ""}
-        <div>${escapeHtml(cover.submissionDate || new Date().getUTCFullYear().toString())}</div>
+        ${layout.departmentLine ? `<div>${escapeHtml(layout.departmentLine)}</div>` : ""}
+        ${layout.facultyLine ? `<div>${escapeHtml(layout.facultyLine)}</div>` : ""}
+        <div class="cover-institution">${escapeHtml(layout.institutionLine)}</div>
+      </div>
+      <div class="cover-meta">
+        ${layout.supervisorLine ? `<div>${escapeHtml(layout.supervisorLine)}</div>` : ""}
+        <div class="cover-date">${escapeHtml(layout.submissionDate)}</div>
       </div>
     </section>`);
   }
@@ -315,7 +379,7 @@ export function buildFrontMatterHtml(doc: ThesisExportDocument, tocEntries: TocE
   if (fm.certification) {
     blocks.push(`<section class="page-break front-matter-section">
       <h1>Certification / Declaration</h1>
-      <p>I declare that this ${escapeHtml(doc.workTypeLabel.toLowerCase())} titled "${escapeHtml(doc.projectTitle)}" was prepared and verified by ${escapeHtml(cover.authorName || "[Author Name]")} in accordance with departmental guidelines.</p>
+      <p>I declare that this ${escapeHtml(doc.workTypeLabel.toLowerCase())} titled "${escapeHtml(doc.projectTitle)}" was prepared and verified by ${escapeHtml(cover.authorName || "[Author Name]")}${cover.matricNumber?.trim() ? ` (${escapeHtml(cover.matricNumber.trim())})` : ""} in accordance with departmental guidelines.</p>
       <p style="margin-top: 28pt;">Signature: ____________________________ &nbsp;&nbsp; Date: ________________</p>
     </section>`);
   }
@@ -342,9 +406,18 @@ export function buildFrontMatterHtml(doc: ThesisExportDocument, tocEntries: TocE
   }
 
   if (fm.abstract) {
+    const abstractBody =
+      doc.abstractText?.trim() ||
+      `This ${doc.workTypeLabel.toLowerCase()} investigates ${doc.projectTitle} using verified academic literature and structured ${useChapters ? "chapter" : "section"} analysis.`;
+    const abstractParas = abstractBody
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => `<p>${escapeHtml(p)}</p>`)
+      .join("\n");
     blocks.push(`<section class="page-break front-matter-section">
       <h1>Abstract</h1>
-      <p>${escapeHtml(doc.abstractText?.trim() || `This ${doc.workTypeLabel.toLowerCase()} investigates ${doc.projectTitle} using verified academic literature and structured ${useChapters ? "chapter" : "section"} analysis.`)}</p>
+      ${abstractParas}
     </section>`);
   }
 
@@ -362,9 +435,32 @@ export function buildFrontMatterHtml(doc: ThesisExportDocument, tocEntries: TocE
   }
 
   if (fm.listOfFiguresAndTables) {
+    const extracted = extractFiguresAndTablesFromChapters(doc.chapters, useChapters);
+    const listParts: string[] = [];
+    if (extracted.tables.length > 0) {
+      listParts.push('<div class="toc-subhead">List of Tables</div>');
+      for (const t of extracted.tables) {
+        listParts.push(
+          `<div class="toc-row"><span><strong>${escapeHtml(t.label)}:</strong> ${escapeHtml(t.title)}</span><span>${escapeHtml(t.chapterLabel)}</span></div>`
+        );
+      }
+    }
+    if (extracted.figures.length > 0) {
+      listParts.push('<div class="toc-subhead">List of Figures</div>');
+      for (const f of extracted.figures) {
+        listParts.push(
+          `<div class="toc-row"><span><strong>${escapeHtml(f.label)}:</strong> ${escapeHtml(f.title)}</span><span>${escapeHtml(f.chapterLabel)}</span></div>`
+        );
+      }
+    }
+    if (listParts.length === 0) {
+      listParts.push(
+        `<p>No numbered tables or figures were recorded in the exported ${useChapters ? "chapters" : "sections"}.</p>`
+      );
+    }
     blocks.push(`<section class="page-break front-matter-section">
       <h1>List of Figures and Tables</h1>
-      <p>Tables and figures appear in their respective ${useChapters ? "analysis chapters" : "sections"}.</p>
+      ${listParts.join("\n")}
     </section>`);
   }
 

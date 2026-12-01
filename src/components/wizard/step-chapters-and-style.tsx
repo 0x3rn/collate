@@ -528,11 +528,16 @@ export function StepFormattingForm({
   const [headingColor, setHeadingColor] = useState<HeadingColor>(wizard.settings.headingColor);
   const [spelling, setSpelling] = useState<SpellingVariant>(wizard.settings.spelling);
   const [authorName, setAuthorName] = useState(wizard.settings.cover.authorName);
+  const [matricNumber, setMatricNumber] = useState(wizard.settings.cover.matricNumber ?? "");
   const [institution, setInstitution] = useState(
     wizard.settings.cover.institution || wizard.project.institution || ""
   );
+  const [faculty, setFaculty] = useState(wizard.settings.cover.faculty ?? "");
   const [department, setDepartment] = useState(wizard.settings.cover.department);
   const [supervisor, setSupervisor] = useState(wizard.settings.cover.supervisor);
+  const [degreeStatement, setDegreeStatement] = useState(
+    wizard.settings.cover.degreeStatement ?? ""
+  );
   const [submissionDate, setSubmissionDate] = useState(wizard.settings.cover.submissionDate);
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
@@ -549,9 +554,12 @@ export function StepFormattingForm({
       spelling,
       cover: {
         authorName: authorName.trim(),
+        matricNumber: matricNumber.trim(),
         institution: institution.trim(),
+        faculty: faculty.trim(),
         department: department.trim(),
         supervisor: supervisor.trim(),
+        degreeStatement: degreeStatement.trim(),
         submissionDate: submissionDate.trim(),
       },
     });
@@ -712,6 +720,14 @@ export function StepFormattingForm({
             onChange={(e) => setAuthorName(e.target.value)}
           />
           <FormField
+            id="cover-matric"
+            label="Matric / registration number"
+            type="text"
+            placeholder="e.g. 2019/246810"
+            value={matricNumber}
+            onChange={(e) => setMatricNumber(e.target.value)}
+          />
+          <FormField
             id="cover-institution"
             label="Institution"
             type="text"
@@ -719,9 +735,18 @@ export function StepFormattingForm({
             onChange={(e) => setInstitution(e.target.value)}
           />
           <FormField
-            id="cover-department"
-            label="Department / faculty"
+            id="cover-faculty"
+            label="Faculty / college"
             type="text"
+            placeholder="e.g. Faculty of Basic Medical Sciences"
+            value={faculty}
+            onChange={(e) => setFaculty(e.target.value)}
+          />
+          <FormField
+            id="cover-department"
+            label="Department"
+            type="text"
+            placeholder="e.g. Department of Human Physiology"
             value={department}
             onChange={(e) => setDepartment(e.target.value)}
           />
@@ -739,6 +764,14 @@ export function StepFormattingForm({
             placeholder="e.g. November 2026"
             value={submissionDate}
             onChange={(e) => setSubmissionDate(e.target.value)}
+          />
+          <FormField
+            id="cover-degree"
+            label="Degree / submission statement (optional)"
+            type="text"
+            placeholder="e.g. In partial fulfilment of the requirements for the award of B.Sc. Physiology"
+            value={degreeStatement}
+            onChange={(e) => setDegreeStatement(e.target.value)}
           />
         </div>
       </fieldset>

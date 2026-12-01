@@ -340,12 +340,91 @@ function extractAllXmlTagTexts(xmlChunk: string, tagName: string): string[] {
   return results;
 }
 
+const ARXIV_GENERIC_STOPWORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "that",
+  "this",
+  "into",
+  "about",
+  "over",
+  "under",
+  "effect",
+  "effects",
+  "impact",
+  "role",
+  "study",
+  "studies",
+  "review",
+  "systematic",
+  "literature",
+  "meta",
+  "analysis",
+  "empirical",
+  "case",
+  "statistics",
+  "statistical",
+  "quantitative",
+  "qualitative",
+  "data",
+  "dataset",
+  "report",
+  "research",
+  "methodology",
+  "methods",
+  "framework",
+  "theoretical",
+  "conceptual",
+  "recent",
+  "trends",
+  "policy",
+  "implications",
+  "challenges",
+  "barriers",
+  "comparative",
+  "longitudinal",
+  "evaluation",
+  "official",
+  "during",
+  "chronic",
+  "administration",
+  "using",
+  "based",
+]);
+
+/**
+ * Builds a strict boolean AND query for arXiv from the substantive domain terms in `query`.
+ * Passing a raw multi-word string to arXiv's `all:` triggers broad OR matching on generic words
+ * like "systematic", "review", or "study", flooding non-physics projects with unrelated arXiv hits.
+ */
+export function buildStrictArxivSearchQuery(query: string): string | null {
+  const terms = Array.from(
+    new Set(
+      query
+        .replace(/[()[\]"]/g, " ")
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, " ")
+        .split(/\s+/)
+        .map((w) => w.replace(/^-+|-+$/g, ""))
+        .filter((w) => w.length >= 3 && !/^\d{4}$/.test(w) && !ARXIV_GENERIC_STOPWORDS.has(w))
+    )
+  ).slice(0, 4);
+
+  if (terms.length < 2) return null;
+  return terms.map((t) => `all:${encodeURIComponent(t)}`).join("+AND+");
+}
+
 export const arxivConnector: SourceConnector = {
   name: "arxiv",
   kind: "scholarly",
   isEnabled: () => true,
   async search(query: string, opts: ConnectorSearchOptions): Promise<RawSourceCandidate[]> {
-    const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(query)}&start=0&max_results=${Math.min(15, opts.maxResults)}`;
+    const strictQuery = buildStrictArxivSearchQuery(query);
+    if (!strictQuery) return [];
+    const url = `https://export.arxiv.org/api/query?search_query=${strictQuery}&start=0&max_results=${Math.min(12, opts.maxResults)}`;
     const res = await fetchWithTimeout(
       url,
       { headers: { "user-agent": buildPoliteUserAgent(opts.env.SCHOLARLY_CONTACT_EMAIL) } },
@@ -420,6 +499,15 @@ export const europePmcConnector: SourceConnector = {
           doi?: string;
           title?: string;
           authorString?: string;
+          authorList?: {
+            author?: Array<{
+              fullName?: string;
+              firstName?: string;
+              lastName?: string;
+              initials?: string;
+              collectiveName?: string;
+            }>;
+          };
           pubYear?: string;
           journalTitle?: string;
           abstractText?: string;
@@ -437,7 +525,7 @@ export const europePmcConnector: SourceConnector = {
 
     const out: RawSourceCandidate[] = [];
     for (const item of data.resultList?.result ?? []) {
-      const title = item.title?.trim();
+      const title = stripMarkupTags(item.title)?.replace(/\.+$/, "").trim();
       if (!title) continue;
 
       const fullTextUrls = item.fullTextUrlList?.fullTextUrl ?? [];
@@ -449,10 +537,26 @@ export const europePmcConnector: SourceConnector = {
           ? `https://doi.org/${item.doi}`
           : `https://europepmc.org/article/${item.source ?? "MED"}/${item.id ?? ""}`);
 
-      const authors = (item.authorString ?? "")
-        .split(",")
-        .map((s) => s.trim().replace(/\.$/, ""))
+      const structuredAuthors = (item.authorList?.author ?? [])
+        .map((a) => {
+          if (a.collectiveName?.trim()) return a.collectiveName.trim();
+          const last = a.lastName?.trim();
+          const first = a.firstName?.trim();
+          const initials = a.initials?.trim();
+          if (last && first) return `${last}, ${first}`;
+          if (last && initials) return `${last}, ${initials}`;
+          if (last) return last;
+          return a.fullName?.trim() ?? "";
+        })
         .filter(Boolean);
+
+      const authors =
+        structuredAuthors.length > 0
+          ? structuredAuthors
+          : (item.authorString ?? "")
+              .split(",")
+              .map((s) => s.trim().replace(/\.$/, ""))
+              .filter(Boolean);
 
       out.push({
         url: targetUrl,

@@ -5,13 +5,45 @@ import { Button } from "@/components/ui/button";
 import { CustomSelect } from "@/components/ui/custom-select";
 import { FormField } from "@/components/ui/field";
 import { useToast } from "@/components/ui/toast";
-import type { ExperimentalDataMode } from "@/db/schema";
+import type { ExperimentalDataMode, StudyArchetype, WritingComplexity } from "@/db/schema";
 import type { SerializedWizardState } from "@/lib/wizard/http-handlers";
 import { ACADEMIC_LEVELS } from "@/lib/wizard/schema";
 
 const LEVEL_OPTIONS = [
   { value: "", label: "Select level" },
   ...ACADEMIC_LEVELS.map((lvl) => ({ value: lvl, label: lvl })),
+];
+
+const WRITING_COMPLEXITY_OPTIONS: Array<{
+  value: WritingComplexity;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "simplified",
+    label: "Simplified",
+    description:
+      "Clear, direct academic prose that explains ideas plainly without losing scientific accuracy.",
+  },
+  {
+    value: "moderate",
+    label: "Moderate (Recommended)",
+    description:
+      "Balanced university register with accurate disciplinary terms and clean, readable flow.",
+  },
+  {
+    value: "advanced",
+    label: "Advanced",
+    description:
+      "Full specialist depth, rigorous technical terminology, and nuanced critical synthesis.",
+  },
+];
+
+const STUDY_ARCHETYPE_OPTIONS: Array<{ value: StudyArchetype; label: string }> = [
+  { value: "auto", label: "Auto-detect from topic and field" },
+  { value: "lab_experiment", label: "Laboratory / biomedical experiment (Materials & Methods)" },
+  { value: "survey_empirical", label: "Survey / social-science empirical study" },
+  { value: "technical_engineering", label: "Engineering / technical / computational analysis" },
 ];
 
 export function StepTopicForm({
@@ -36,6 +68,12 @@ export function StepTopicForm({
   const [isExperimental, setIsExperimental] = useState<boolean>(wizard.settings.isExperimental);
   const [experimentalDataMode, setExperimentalDataMode] = useState<ExperimentalDataMode>(
     wizard.settings.experimentalDataMode
+  );
+  const [writingComplexity, setWritingComplexity] = useState<WritingComplexity>(
+    wizard.settings.writingComplexity ?? "moderate"
+  );
+  const [studyArchetype, setStudyArchetype] = useState<StudyArchetype>(
+    wizard.settings.studyArchetype ?? "auto"
   );
   const [questionList, setQuestionList] = useState<string[]>(
     wizard.questions.length > 0 ? wizard.questions.map((q) => q.text) : [""]
@@ -84,6 +122,7 @@ export function StepTopicForm({
         level: level.trim(),
         institution: institution.trim(),
         supervisorNotes: supervisorNotes.trim(),
+        writingComplexity,
         questions: cleaned,
       });
       return;
@@ -99,6 +138,8 @@ export function StepTopicForm({
       useChapters,
       isExperimental,
       experimentalDataMode: isExperimental ? experimentalDataMode : "user_provided",
+      writingComplexity,
+      studyArchetype: isExperimental ? studyArchetype : "literature_review",
     });
   }
 
@@ -218,6 +259,45 @@ export function StepTopicForm({
         onChange={(e) => setInstitution(e.target.value)}
         placeholder="e.g. University of Lagos"
       />
+
+      <fieldset className="rounded-[var(--radius-md)] border border-[var(--neutral-200)] bg-[var(--neutral-50)]/70 p-4 sm:p-5 space-y-3.5">
+        <legend className="sr-only">Writing style</legend>
+        <div className="space-y-1">
+          <p className="text-sm font-semibold text-[var(--neutral-900)]">Writing style</p>
+          <p className="text-xs text-[var(--neutral-600)] leading-relaxed">
+            Choose how direct or technical the prose should read across every section.
+          </p>
+        </div>
+
+        <div
+          role="radiogroup"
+          aria-label="Writing style"
+          className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+        >
+          {WRITING_COMPLEXITY_OPTIONS.map((opt) => {
+            const selected = writingComplexity === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => setWritingComplexity(opt.value)}
+                className={`text-left px-3.5 py-3 rounded-[var(--radius-sm)] border transition-colors cursor-pointer ${
+                  selected
+                    ? "border-[var(--accent-600)] bg-white ring-1 ring-[var(--accent-600)]/20"
+                    : "border-[var(--neutral-200)] bg-white hover:border-[var(--neutral-300)]"
+                }`}
+              >
+                <p className="text-sm font-medium text-[var(--neutral-900)]">{opt.label}</p>
+                <p className="text-xs text-[var(--neutral-500)] mt-0.5 leading-relaxed">
+                  {opt.description}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </fieldset>
 
       {!isAssignment ? (
         <fieldset className="rounded-[var(--radius-md)] border border-[var(--neutral-200)] bg-[var(--neutral-50)]/70 p-4 sm:p-5 space-y-3.5">
@@ -343,54 +423,73 @@ export function StepTopicForm({
           </div>
 
           {isExperimental ? (
-            <div className="pt-3 border-t border-[var(--neutral-200)] space-y-2.5">
-              <p className="text-xs font-semibold text-[var(--neutral-800)]">
-                How should experimental results and figures be handled?
-              </p>
-              <div
-                role="radiogroup"
-                aria-label="Experimental data handling"
-                className="flex flex-col gap-2"
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={experimentalDataMode === "user_provided"}
-                  onClick={() => setExperimentalDataMode("user_provided")}
-                  className={`text-left p-3.5 rounded-[var(--radius-sm)] border transition-colors cursor-pointer ${
-                    experimentalDataMode === "user_provided"
-                      ? "border-[var(--accent-600)] bg-[var(--accent-100)]/45"
-                      : "border-[var(--neutral-200)] bg-white hover:border-[var(--neutral-300)]"
-                  }`}
+            <div className="pt-3 border-t border-[var(--neutral-200)] space-y-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="wizard-study-archetype"
+                  className="block text-xs font-semibold text-[var(--neutral-800)]"
                 >
-                  <p className="text-sm font-medium text-[var(--neutral-900)]">
-                    I will provide my own lab or survey data
-                  </p>
-                  <p className="text-xs text-[var(--neutral-600)] mt-1 leading-relaxed">
-                    Upload your CSV file on the project page before starting Results so Collate
-                    calculates your tables directly from your real readings.
-                  </p>
-                </button>
+                  Study approach (optional — shapes your Methodology and Results structure)
+                </label>
+                <CustomSelect<StudyArchetype>
+                  id="wizard-study-archetype"
+                  ariaLabel="Study approach"
+                  value={studyArchetype === "literature_review" ? "auto" : studyArchetype}
+                  onChange={setStudyArchetype}
+                  options={STUDY_ARCHETYPE_OPTIONS}
+                />
+              </div>
 
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={experimentalDataMode === "published_benchmarks"}
-                  onClick={() => setExperimentalDataMode("published_benchmarks")}
-                  className={`text-left p-3.5 rounded-[var(--radius-sm)] border transition-colors cursor-pointer ${
-                    experimentalDataMode === "published_benchmarks"
-                      ? "border-[var(--accent-600)] bg-[var(--accent-100)]/45"
-                      : "border-[var(--neutral-200)] bg-white hover:border-[var(--neutral-300)]"
-                  }`}
+              <div className="space-y-2.5">
+                <p className="text-xs font-semibold text-[var(--neutral-800)]">
+                  How should experimental results and figures be handled?
+                </p>
+                <div
+                  role="radiogroup"
+                  aria-label="Experimental data handling"
+                  className="flex flex-col gap-2"
                 >
-                  <p className="text-sm font-medium text-[var(--neutral-900)]">
-                    Gather published benchmark data from similar studies
-                  </p>
-                  <p className="text-xs text-[var(--neutral-600)] mt-1 leading-relaxed">
-                    Collate gathers verified published experimental studies, pulls the measured
-                    ranges those studies report, and builds comparison tables that stay inside them.
-                  </p>
-                </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={experimentalDataMode === "user_provided"}
+                    onClick={() => setExperimentalDataMode("user_provided")}
+                    className={`text-left p-3.5 rounded-[var(--radius-sm)] border transition-colors cursor-pointer ${
+                      experimentalDataMode === "user_provided"
+                        ? "border-[var(--accent-600)] bg-[var(--accent-100)]/45"
+                        : "border-[var(--neutral-200)] bg-white hover:border-[var(--neutral-300)]"
+                    }`}
+                  >
+                    <p className="text-sm font-medium text-[var(--neutral-900)]">
+                      I will provide my own lab or survey data
+                    </p>
+                    <p className="text-xs text-[var(--neutral-600)] mt-1 leading-relaxed">
+                      Upload your CSV file on the project page before starting Results so Collate
+                      calculates your tables directly from your real readings.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={experimentalDataMode === "published_benchmarks"}
+                    onClick={() => setExperimentalDataMode("published_benchmarks")}
+                    className={`text-left p-3.5 rounded-[var(--radius-sm)] border transition-colors cursor-pointer ${
+                      experimentalDataMode === "published_benchmarks"
+                        ? "border-[var(--accent-600)] bg-[var(--accent-100)]/45"
+                        : "border-[var(--neutral-200)] bg-white hover:border-[var(--neutral-300)]"
+                    }`}
+                  >
+                    <p className="text-sm font-medium text-[var(--neutral-900)]">
+                      Gather published benchmark data from similar studies
+                    </p>
+                    <p className="text-xs text-[var(--neutral-600)] mt-1 leading-relaxed">
+                      Collate gathers verified published experimental studies, pulls the measured
+                      ranges those studies report, and builds comparison tables that stay inside
+                      them.
+                    </p>
+                  </button>
+                </div>
               </div>
             </div>
           ) : null}

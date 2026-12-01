@@ -11,10 +11,12 @@ import {
 } from "./planner";
 import {
   getDefaultStructureForWork,
+  resolveStudyArchetype,
   stripLeadingUnitPrefix,
   unitNounPlural,
   unitNounSingular,
   validatePureLiteratureStructure,
+  type StudyArchetype,
 } from "./structures";
 
 const SuggestedUnitSchema = z.object({
@@ -38,6 +40,7 @@ export interface TopicOutlineInput {
   supervisorNotes?: string | null;
   isExperimental: boolean;
   useChapters: boolean;
+  studyArchetype?: StudyArchetype | null;
   targetPages: number;
   lineSpacing: LineSpacing;
   fontSizePt?: number;
@@ -58,6 +61,9 @@ function buildDeterministicTopicFallback(input: TopicOutlineInput): ProjectOutli
     isExperimental: input.isExperimental,
     useChapters: input.useChapters,
     level: input.level,
+    title: input.title,
+    field: input.field,
+    studyArchetype: input.studyArchetype,
   });
 
   const cleanSubtopics = (input.subtopics ?? [])
@@ -202,11 +208,20 @@ export function buildTopicOutlinePrompts(input: TopicOutlineInput): {
   const unitSingular = unitNounSingular(input.useChapters);
   const unitPlural = unitNounPlural(input.useChapters);
   const subPlural = input.useChapters ? "sections" : "subsections";
+  const archetype = resolveStudyArchetype({
+    isExperimental: input.isExperimental,
+    explicitArchetype: input.studyArchetype,
+    title: input.title,
+    field: input.field,
+  });
   const defaultUnits = getDefaultStructureForWork({
     type: input.projectType,
     isExperimental: input.isExperimental,
     useChapters: input.useChapters,
     level: input.level,
+    title: input.title,
+    field: input.field,
+    studyArchetype: archetype,
   });
   const targetCount = Math.max(4, Math.min(7, input.desiredUnitCount ?? defaultUnits.length));
 
@@ -245,10 +260,37 @@ export function buildTopicOutlinePrompts(input: TopicOutlineInput): {
           ? `Format: Academic thesis / dissertation with primary empirical investigation (${input.useChapters ? "6 formal chapters separating Results and Discussion" : "6 continuous numbered sections"}).`
           : `Format: Theoretical / library-based academic thesis (${input.useChapters ? "6 formal chapters with dedicated Theoretical Framework, Thematic Analysis, and Critical Discussion" : "6 continuous numbered sections"}).`;
 
+  const archetypeGuidance =
+    archetype === "lab_experiment"
+      ? [
+          "STUDY ARCHETYPE: LABORATORY / BIOMEDICAL EXPERIMENT.",
+          "- Title the methodology unit 'Materials and Methods' (NOT social-science survey methodology).",
+          "- Include concrete lab subsections (Materials/reagents/equipment, Collection & preparation of test materials/extracts, Experimental design & animal/sample grouping, Experimental protocol & sample collection, Analytical/assay procedures, Statistical analysis & ethics).",
+          "- NEVER include survey headings like 'Population and sampling strategy', 'Questionnaires', 'Data collection instruments', or 'Validity and reliability'.",
+          "- Keep Results focused on actual experimental parameters/markers with 3 clean subsections (do NOT create a separate generic 'Tables and figures' subsection).",
+          "- Keep the final Conclusion/Discussion unit tight (3 distinct subsections: Discussion of findings, Conclusion, Recommendations) so points are never repeated across overlapping sections.",
+        ]
+      : archetype === "technical_engineering"
+        ? [
+            "STUDY ARCHETYPE: TECHNICAL / ENGINEERING / DATA-COMPUTATIONAL ANALYSIS.",
+            "- Title the methodology unit around technical workflow/methods (e.g. 'Methodology and Processing Workflow' or 'System Design and Methodology').",
+            "- Use technical subsections (Study dataset/area or system requirements, Data conditioning/architecture/model formulation, Processing/analytical workflow, Evaluation metrics & validation).",
+            "- NEVER include social-science survey headings like 'Population and sampling strategy' or 'Questionnaires'.",
+            "- Keep Results focused on technical outputs, comparative evaluation, and sensitivity/error analysis (3 focused subsections).",
+          ]
+        : archetype === "survey_empirical"
+          ? [
+              "STUDY ARCHETYPE: EMPIRICAL / FIELD / SURVEY STUDY.",
+              "- Include authentic research design, population & sampling, instruments/protocols, validity & reliability, data analysis methods, and ethics.",
+              "- Keep Results organized clearly by research objectives/questions without duplicating a separate 'Tables and figures' catch-all subsection.",
+            ]
+          : [];
+
   const studyModeRules = input.isExperimental
     ? [
         "STUDY MODE: EXPERIMENTAL / EMPIRICAL STUDY.",
         `Include appropriate empirical Methodology and Results ${unitPlural} tailored specifically to the topic and field.`,
+        ...archetypeGuidance,
       ]
     : [
         "STUDY MODE: PURE LITERATURE / DESK RESEARCH (NON-EXPERIMENTAL).",

@@ -1,8 +1,14 @@
 import { z } from "zod";
+import type { ChapterType } from "@/config/outline";
 import { WRITING_CONFIG } from "@/config/writing";
-import type { ClaimVerdict, ProjectType, SpellingVariant } from "@/db/schema";
+import type { ClaimVerdict, ProjectType, SpellingVariant, WritingComplexity } from "@/db/schema";
 import { callLLM, type CallLLMContext } from "@/lib/ai/call-llm";
-import { formatUnitHeading, unitNounSingular } from "@/lib/outline/structures";
+import {
+  formatUnitHeading,
+  resolveStudyArchetype,
+  unitNounSingular,
+  type StudyArchetype,
+} from "@/lib/outline/structures";
 import type { RetrievedEvidencePassage } from "./retrieval";
 import { writingStyleForLevel } from "./level-style";
 
@@ -222,6 +228,249 @@ export function buildDocumentModePromptGuidance(params: {
   return lines;
 }
 
+const NON_ACRONYM_TOKENS = new Set([
+  "FIG",
+  "TAB",
+  "REF",
+  "SEC",
+  "CH",
+  "ET",
+  "AL",
+  "VS",
+  "IE",
+  "EG",
+  "ND",
+  "SD",
+  "SE",
+  "SEM",
+  "CI",
+  "DF",
+  "NO",
+  "ID",
+]);
+
+function extractExpansionBeforeAcronym(precedingText: string, acronym: string): string | null {
+  const words = precedingText
+    .replace(/[^A-Za-z0-9'\s-]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return null;
+
+  const letters = acronym.replace(/[^A-Za-z]/g, "").toLowerCase();
+  if (letters.length < 2) return null;
+  const firstLetter = letters[0]!;
+
+  // Look back up to `letters.length + 3` words for the closest clean expansion starting with firstLetter
+  const maxWindow = Math.min(words.length, Math.max(2, letters.length + 3));
+  const slice = words.slice(words.length - maxWindow);
+
+  // Prefer single-word biochemical/compound expansion right before the acronym (e.g. "malondialdehyde (MDA)", "catalase (CAT)")
+  const lastWord = slice[slice.length - 1]!;
+  if (lastWord.length >= 5 && lastWord[0]!.toLowerCase() === firstLetter) {
+    // Check if all acronym letters appear in order inside lastWord (e.g. MalonDiAldehyde -> MDA, CATalase -> CAT)
+    let cursor = 0;
+    const lw = lastWord.toLowerCase();
+    for (const ch of letters) {
+      const idx = lw.indexOf(ch, cursor);
+      if (idx === -1) {
+        cursor = -1;
+        break;
+      }
+      cursor = idx + 1;
+    }
+    if (cursor !== -1) {
+      return lastWord;
+    }
+  }
+
+  // Otherwise anchor on the closest multi-word span starting with firstLetter
+  for (let start = slice.length - 2; start >= 0; start--) {
+    if (slice[start]![0]!.toLowerCase() === firstLetter) {
+      const candidate = slice.slice(start).join(" ").trim();
+      if (candidate.length >= 4) {
+        return candidate;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extracts abbreviations already defined as "Full Term (ACRONYM)" in prior chapters,
+ * earlier sections of the current chapter, or the project glossary so later sections
+ * reuse them cleanly without repeatedly re-expanding the same acronym.
+ */
+export function extractDefinedAbbreviations(
+  text: string
+): Array<{ acronym: string; expansion: string }> {
+  if (!text.trim()) return [];
+  const found = new Map<string, string>();
+  const re = /\(([A-Z][A-Z0-9-]{1,7})\)/g;
+  for (const match of text.matchAll(re)) {
+    const acronym = match[1]?.trim() ?? "";
+    if (!acronym || NON_ACRONYM_TOKENS.has(acronym)) continue;
+    const matchIndex = match.index ?? 0;
+    const preceding = text.slice(Math.max(0, matchIndex - 90), matchIndex);
+    // Stop at sentence/clause boundary so we never cross punctuation
+    const clause = preceding.split(/[.!?;:\r\n]/).pop() ?? preceding;
+    const expansion = extractExpansionBeforeAcronym(clause, acronym);
+    if (!expansion) continue;
+    if (!found.has(acronym)) {
+      found.set(acronym, expansion);
+      if (found.size >= 25) break;
+    }
+  }
+  return Array.from(found.entries()).map(([acronym, expansion]) => ({ acronym, expansion }));
+}
+
+function normalizeHeadingForCompare(raw: string): string {
+  return raw
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^\*{1,2}|\*{1,2}$/g, "")
+    .replace(/^(?:chapter|section)\s+\d+\s*[:.\-\u2013\u2014]?\s*/i, "")
+    .replace(/^\d+(?:\.\d+)*\.?\s+/, "")
+    .replace(/[:.\s]+$/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Deterministic post-draft sanitizer:
+ * 1. Removes an accidental duplicate leading heading matching `sectionHeading`.
+ * 2. Strips stray inline backticks around ordinary scientific units/terms (e.g. `nmol/L`).
+ * 3. Replaces leaked internal meta-labels like "(User-Supplied Dataset)" with natural prose.
+ */
+export function cleanDraftedSectionProse(prose: string, sectionHeading: string): string {
+  let cleaned = prose.trim();
+  const targetNorm = normalizeHeadingForCompare(sectionHeading);
+
+  if (targetNorm.length >= 3) {
+    const lines = cleaned.split(/\r?\n/);
+    let dropCount = 0;
+    while (dropCount < lines.length && lines[dropCount]!.trim() === "") {
+      dropCount++;
+    }
+    const firstNonEmpty = lines[dropCount]?.trim() ?? "";
+    const looksLikeStandaloneHeading =
+      /^#{1,6}\s+/.test(firstNonEmpty) ||
+      (/^\*\*[^*]+\*\*$/.test(firstNonEmpty) && firstNonEmpty.length <= 160);
+
+    if (looksLikeStandaloneHeading && normalizeHeadingForCompare(firstNonEmpty) === targetNorm) {
+      let nextIdx = dropCount + 1;
+      while (nextIdx < lines.length && lines[nextIdx]!.trim() === "") {
+        nextIdx++;
+      }
+      cleaned = lines.slice(nextIdx).join("\n").trim();
+    }
+  }
+
+  // Unwrap stray inline backticks outside fenced code blocks (keep ``` fenced blocks untouched)
+  const segments = cleaned.split(/(```[\s\S]*?```)/g);
+  cleaned = segments
+    .map((seg) => {
+      if (seg.startsWith("```")) return seg;
+      return seg.replace(/`([^`\r\n]{1,60})`/g, (_m, inner: string) => {
+        // Keep genuine multi-token code invocations like `npm run test`, unwrap scientific units/words
+        if (/^[a-z0-9_-]+\s+[a-z0-9_./-]+\s+--/i.test(inner)) return `\`${inner}\``;
+        return inner;
+      });
+    })
+    .join("");
+
+  // Remove leaked internal prompt labels
+  cleaned = cleaned
+    .replace(/\s*\(User-Supplied Dataset\)/gi, "")
+    .replace(/\buser-supplied dataset\b/gi, "experimental dataset")
+    .replace(/\buploaded CSV dataset\b/gi, "experimental dataset");
+
+  return cleaned.trim();
+}
+
+/**
+ * Produces enforceable chapter-role contracts (tense, anti-duplication, anti-bloat,
+ * abbreviation discipline, and discipline-specific methodology/results rules).
+ */
+export function buildChapterRoleContract(params: {
+  chapterType?: ChapterType | null;
+  chapterTitle: string;
+  sectionHeading: string;
+  studyArchetype?: StudyArchetype | null;
+  topic?: string;
+  field?: string | null;
+  isExperimental?: boolean;
+  hasEmpiricalData?: boolean;
+  definedAbbreviations?: Array<{ acronym: string; expansion: string }>;
+}): string[] {
+  const archetype = resolveStudyArchetype({
+    isExperimental: params.isExperimental ?? false,
+    explicitArchetype: params.studyArchetype,
+    title: params.topic,
+    field: params.field,
+  });
+
+  const inferredRole: string =
+    params.chapterType ??
+    (/\b(methodolog|materials?\s+and\s+methods?)\b/i.test(params.chapterTitle)
+      ? "methodology"
+      : /\b(results?|findings?|data\s+presentation)\b/i.test(params.chapterTitle)
+        ? "results"
+        : /\bdiscussion\b/i.test(params.chapterTitle)
+          ? "discussion"
+          : /\b(conclusion|summary|recommend)\b/i.test(params.chapterTitle)
+            ? "conclusion"
+            : "general");
+
+  const lines: string[] = [];
+
+  if (inferredRole === "methodology") {
+    lines.push(
+      "CHAPTER ROLE CONTRACT (METHODOLOGY — COMPLETED STUDY): Write strictly in completed-study past tense ('were obtained', 'were randomly divided', 'was administered', 'were analysed'), NEVER future proposal tense ('will be collected', 'shall be administered'). Explain the concrete step-by-step workflow clearly so a reader can understand how the study was carried out. Never fabricate specific numerical protocol details (exact sample counts, doses, reagent weights, durations, temperatures, or software versions) that are not present in the topic, author notes, or verified passages; where exact bench parameters were not supplied, describe the standard established procedure cleanly without inventing numbers."
+    );
+    if (archetype === "lab_experiment") {
+      lines.push(
+        "DISCIPLINE CONTRACT (LABORATORY / BIOMEDICAL EXPERIMENT): Focus on experimental materials/reagents, test sample or extract preparation, experimental grouping, administration/sampling protocol, assay principles, and statistical comparison. Do NOT introduce survey-research jargon such as questionnaires, Likert scales, or Cronbach's alpha."
+      );
+    } else if (archetype === "technical_engineering") {
+      lines.push(
+        "DISCIPLINE CONTRACT (TECHNICAL / ENGINEERING / COMPUTATIONAL): Focus on input data or system requirements, preprocessing/architecture/model formulation, analytical workflow, and quantitative validation metrics. Do NOT introduce unrelated social-science survey terminology."
+      );
+    }
+  } else if (inferredRole === "results") {
+    lines.push(
+      "CHAPTER ROLE CONTRACT (RESULTS — CLEAR, DIRECT, EDUCATIVE): Present observed findings clearly and directly in past tense so the reader immediately grasps what changed across groups or conditions and what it means. Present each verified table ONCE in the most fitting subsection—NEVER repeat the same table across multiple subsections. Never pool metrics that have different units (for example nmol/L and U/mL), never treat raw CSV row counts as biological sample size unless explicitly labelled as sample size, and NEVER refer to the study data as a 'user-supplied dataset' or 'uploaded CSV' in the prose (refer to it naturally as 'the experimental data' or 'the study findings'). Avoid unnecessary statistical padding when straightforward group comparisons communicate the result clearly."
+    );
+  } else if (inferredRole === "discussion") {
+    lines.push(
+      "CHAPTER ROLE CONTRACT (DISCUSSION): Interpret the actual findings from the Results section against prior published literature, explaining the mechanisms and practical implications behind agreements or discrepancies without re-printing full results tables."
+    );
+  } else if (inferredRole === "conclusion") {
+    lines.push(
+      "CHAPTER ROLE CONTRACT (CONCLUSION & RECOMMENDATIONS — ZERO REPETITION): Keep each subsection strictly focused on its distinct job without repeating the same points across subsections. 'Discussion of findings' compares outcomes against prior studies; 'Summary' concisely recaps the study arc; 'Conclusion' gives direct answers to the study objectives; 'Recommendations' states concrete, actionable next steps grounded in the findings."
+    );
+  }
+
+  lines.push(
+    "ABBREVIATION DISCIPLINE: Only introduce an abbreviation when the full term appears 3 or more times in this section or is universally standard in the discipline (e.g., WHO, DNA, MDA, CAT, SOD, AVO, AI). Write terms that appear only once or twice in full—do NOT coin unnecessary one-off acronyms. Define each new abbreviation once at first mention, then use it consistently without re-expanding it."
+  );
+
+  if (params.definedAbbreviations && params.definedAbbreviations.length > 0) {
+    const abbrevList = params.definedAbbreviations
+      .map((a) => `${a.acronym} (${a.expansion})`)
+      .join(", ");
+    lines.push(
+      `ALREADY DEFINED ABBREVIATIONS (use the abbreviation directly; do NOT re-expand these): ${abbrevList}.`
+    );
+  }
+
+  lines.push(
+    "HEADING & FORMATTING HYGIENE: Do NOT repeat the section heading as the first line or as a standalone bold title inside your prose (it is rendered automatically above your text). Write scientific units, chemical names, and symbols in plain text—NEVER wrap ordinary words or units in backticks (write nmol/L and U/mL, not `nmol/L`). Keep parameter names, biomarkers, and terminology completely consistent with earlier chapters."
+  );
+
+  return lines;
+}
+
 export async function draftAndVerifySection(
   input: {
     workflowId: string;
@@ -229,6 +478,10 @@ export async function draftAndVerifySection(
     projectType?: ProjectType;
     useChapters?: boolean;
     isExperimental?: boolean;
+    chapterType?: ChapterType | null;
+    studyArchetype?: StudyArchetype | null;
+    writingComplexity?: WritingComplexity | null;
+    field?: string | null;
     topic: string;
     chapterTitle: string;
     sectionHeading: string;
@@ -237,6 +490,7 @@ export async function draftAndVerifySection(
     spelling: SpellingVariant;
     projectOutlineText?: string;
     priorSummaryText: string;
+    earlierChapterText?: string;
     glossaryText: string;
     chapterGuidance?: string | null;
     revisionInstructions?: string | null;
@@ -406,13 +660,31 @@ export async function draftAndVerifySection(
     sectionHeading: input.sectionHeading,
   });
 
+  const definedAbbreviations = extractDefinedAbbreviations(
+    [input.priorSummaryText, input.earlierChapterText ?? "", input.glossaryText].join("\n")
+  );
+  const chapterRoleContract = isStructureSection
+    ? []
+    : buildChapterRoleContract({
+        chapterType: input.chapterType,
+        chapterTitle: input.chapterTitle,
+        sectionHeading: input.sectionHeading,
+        studyArchetype: input.studyArchetype,
+        topic: input.topic,
+        field: input.field,
+        isExperimental: input.isExperimental,
+        hasEmpiricalData: Boolean(input.extraDataContext?.trim()),
+        definedAbbreviations,
+      });
+
   const systemPrompt = [
     `You are an academic researcher ${isSurgicalRevision ? "performing a surgical revision of" : "drafting"} a ${useChapters ? "section" : "subsection"} of "${input.chapterTitle}" (${WRITING_CONFIG.promptVersion}).`,
     `Academic level: ${input.level || "University"}. Spelling: ${input.spelling.toUpperCase()} English.`,
-    writingStyleForLevel(input.level),
+    writingStyleForLevel(input.level, input.writingComplexity),
     "STRICT EVIDENCE RULES (NON-NEGOTIABLE):",
     ...systemRules,
     ...documentModeGuidance,
+    ...chapterRoleContract,
   ].join("\n");
 
   const baseUserPrompt = [
@@ -561,6 +833,7 @@ export async function draftAndVerifySection(
         projectId: input.projectId,
         step: `verify_claims:${input.sectionHeading.slice(0, 50)}:a${attempt}`,
         task: "verify",
+        thinkingLevel: "LOW",
         system:
           "You are a strict academic fact-checker. Flag fabricated or contradicted claims as unsupported, while allowing accurate academic synthesis backed by the passage.",
         messages: [{ role: "user", content: verifyPrompt }],
@@ -650,9 +923,10 @@ export async function draftAndVerifySection(
     currentDraft = parseDraftJsonOrFallback(rewriteRes.text, input.passages);
   }
 
+  const sanitizedProse = cleanDraftedSectionProse(currentDraft.prose, input.sectionHeading);
   return {
-    prose: currentDraft.prose,
-    wordCount: countWords(currentDraft.prose),
+    prose: sanitizedProse,
+    wordCount: countWords(sanitizedProse),
     claims: verifiedClaims.filter((c) => c.verified),
     rewriteAttempts,
   };
@@ -750,6 +1024,34 @@ export async function enforceChapterLengthBand(
   };
 }
 
+/**
+ * Builds a balanced excerpt covering every major `##` section of a chapter (start + end)
+ * so memory summarization never cuts off mid-chapter or complains about truncated text.
+ */
+export function buildRepresentativeChapterExcerpt(markdown: string, maxChars = 14_000): string {
+  const trimmed = markdown.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+
+  const chunks = trimmed.split(/(?=^##\s+)/m).filter((c) => c.trim().length > 0);
+  if (chunks.length <= 1) {
+    const headLen = Math.floor(maxChars * 0.65);
+    const tailLen = maxChars - headLen - 20;
+    return `${trimmed.slice(0, headLen).trim()}\n\n[...]\n\n${trimmed.slice(-tailLen).trim()}`;
+  }
+
+  const perChunkBudget = Math.max(450, Math.floor(maxChars / chunks.length));
+  return chunks
+    .map((chunk) => {
+      const c = chunk.trim();
+      if (c.length <= perChunkBudget) return c;
+      const head = Math.floor(perChunkBudget * 0.65);
+      const tail = Math.max(120, perChunkBudget - head - 10);
+      return `${c.slice(0, head).trim()}\n...\n${c.slice(-tail).trim()}`;
+    })
+    .join("\n\n")
+    .slice(0, maxChars);
+}
+
 export async function summarizeChapterForMemory(
   params: {
     workflowId: string;
@@ -765,6 +1067,7 @@ export async function summarizeChapterForMemory(
   const useChapters = params.useChapters ?? true;
   const unitLower = unitNounSingular(useChapters, false);
   const unitHeading = formatUnitHeading(params.chapterNumber, params.chapterTitle, useChapters);
+  const excerpt = buildRepresentativeChapterExcerpt(params.chapterMarkdown, 14_000);
   try {
     const res = await callLLM(
       {
@@ -772,13 +1075,14 @@ export async function summarizeChapterForMemory(
         projectId: params.projectId,
         step: `memory_summary_ch${params.chapterNumber}`,
         task: "extract",
+        thinkingLevel: "LOW",
         system: useChapters
-          ? 'Summarize the chapter for project memory so later chapters stay consistent. Return ONLY JSON: { "summary": "3-5 sentence summary", "glossaryTerms": [{ "term": "...", "definition": "..." }] }.'
-          : 'Summarize this paper section for document memory so later sections stay consistent (do not refer to chapters). Return ONLY JSON: { "summary": "3-5 sentence summary", "glossaryTerms": [{ "term": "...", "definition": "..." }] }.',
+          ? 'Summarize the chapter concisely for project memory so later chapters stay consistent. Write 3 to 5 complete sentences capturing key arguments, methods, and verified numbers. NEVER mention text length, truncation, excerpts, or missing content. Return ONLY JSON: { "summary": "3-5 sentence summary", "glossaryTerms": [{ "term": "...", "definition": "..." }] }.'
+          : 'Summarize this paper section concisely for document memory so later sections stay consistent (do not refer to chapters). Write 3 to 5 complete sentences capturing key arguments, methods, and verified numbers. NEVER mention text length, truncation, excerpts, or missing content. Return ONLY JSON: { "summary": "3-5 sentence summary", "glossaryTerms": [{ "term": "...", "definition": "..." }] }.',
         messages: [
           {
             role: "user",
-            content: `${unitHeading}\n\n${params.chapterMarkdown.slice(0, 12000)}`,
+            content: `${unitHeading}\n\n${excerpt}`,
           },
         ],
         maxTokens: 1000,
@@ -813,4 +1117,75 @@ export async function summarizeChapterForMemory(
     summary: `Completed ${unitLower === "chapter" ? `Chapter ${params.chapterNumber}` : `Section ${params.chapterNumber}`} (${params.chapterTitle}) with ${countWords(params.chapterMarkdown)} verified words.`,
     glossaryTerms: [],
   };
+}
+
+/**
+ * Generates a cohesive single-page (200–280 word) academic Abstract from the completed
+ * chapter summaries once all content chapters are finished, stored in `project_memory.abstract_text`.
+ */
+export async function generateDocumentAbstract(
+  params: {
+    workflowId: string;
+    projectId: string;
+    topic: string;
+    projectType: ProjectType;
+    level?: string | null;
+    spelling: SpellingVariant;
+    chapterSummaries: Array<{ chapterNumber: number; title: string; summary: string }>;
+    spendCapUsd: number;
+  },
+  llmCtx: CallLLMContext
+): Promise<string | null> {
+  if (params.chapterSummaries.length === 0) return null;
+
+  const summaryBlock = params.chapterSummaries
+    .map((s) => `[${s.chapterNumber}. ${s.title}]\n${s.summary}`)
+    .join("\n\n");
+
+  try {
+    const res = await callLLM(
+      {
+        workflowId: params.workflowId,
+        projectId: params.projectId,
+        step: "document_abstract",
+        task: "extract",
+        thinkingLevel: "LOW",
+        system: [
+          "You are an academic editor writing the final Abstract for a completed manuscript.",
+          `Spelling: ${params.spelling.toUpperCase()} English. Level: ${params.level || "University"}.`,
+          "Write ONE cohesive, publication-ready academic abstract of 180 to 260 words covering:",
+          "1. Background and objective of the study.",
+          "2. Methodology or analytical approach (in past tense).",
+          "3. Principal findings (preserving exact verified trends and key numbers from the summaries without inventing any new figures).",
+          "4. Main conclusion and practical significance.",
+          "STRICT RULES: Write as a unified narrative abstract—NEVER say 'Chapter 1 introduces...', 'Chapter 2 reviews...', 'this excerpt', or 'the provided text'. Do not include citations, markdown headings, bullet lists, or em-dashes.",
+          'Return ONLY JSON: { "abstract": "..." }.',
+        ].join("\n"),
+        messages: [
+          {
+            role: "user",
+            content: `Title: ${params.topic}\nWork type: ${params.projectType}\n\nCompleted study summaries:\n${summaryBlock}`,
+          },
+        ],
+        maxTokens: 700,
+        temperature: 0.15,
+        spendCapUsd: params.spendCapUsd,
+      },
+      llmCtx
+    );
+
+    const jsonSlice = extractJsonObject(res.text);
+    if (jsonSlice) {
+      const parsed = z
+        .object({ abstract: z.string().trim().min(60) })
+        .safeParse(JSON.parse(jsonSlice));
+      if (parsed.success) {
+        return parsed.data.abstract.replace(/\s+/g, " ").trim();
+      }
+    }
+  } catch {
+    // Non-fatal: export falls back cleanly to sanitized summaries
+  }
+
+  return null;
 }
