@@ -78,23 +78,324 @@ export function normalizeCiteKey(raw: string): string {
   return raw.trim().replace(/^\[/, "").replace(/\]$/, "").replace(/^@/, "").trim();
 }
 
+export interface IndexedProseSentence {
+  index: number;
+  text: string;
+}
+
+type ProseBlockUnit =
+  { kind: "raw"; text: string } | { kind: "paragraph"; sentences: IndexedProseSentence[] };
+
+const NON_SENTENCE_END_ABBREV_RE =
+  /\b(?:et\s+al|e\.g|i\.e|vs|etc|dr|mr|mrs|ms|prof|fig|figs|no|nos|vol|pp|p|st|eq|eqs|sp|spp|var|approx|cf|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.$/i;
+
+function isStructuralMarkdownBlock(block: string): boolean {
+  const trimmed = block.trim();
+  if (!trimmed) return true;
+  if (/^#{1,6}\s+/.test(trimmed)) return true;
+  if (/^<!--[\s\S]*-->$/.test(trimmed)) return true;
+  if (/^:::figure\b/i.test(trimmed)) return true;
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim());
+  if (lines.every((l) => l.startsWith("|") || /^[-:| ]+$/.test(l))) return true;
+  return false;
+}
+
+export function splitParagraphIntoSentences(paragraph: string): string[] {
+  const trimmed = paragraph.trim();
+  if (!trimmed) return [];
+
+  const sentences: string[] = [];
+  let start = 0;
+  const boundaryRe = /([.!?])([ \t]+)(?=[A-Z0-9"'([*_])/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = boundaryRe.exec(trimmed)) !== null) {
+    const endIdx = match.index + match[1]!.length;
+    const candidate = trimmed.slice(start, endIdx).trim();
+    if (NON_SENTENCE_END_ABBREV_RE.test(candidate)) {
+      continue;
+    }
+    if (candidate) {
+      sentences.push(candidate);
+    }
+    start = match.index + match[0].length;
+  }
+
+  const tail = trimmed.slice(start).trim();
+  if (tail) {
+    sentences.push(tail);
+  }
+  return sentences;
+}
+
+export function splitProseIntoBlocksAndSentences(prose: string): {
+  blocks: ProseBlockUnit[];
+  sentences: IndexedProseSentence[];
+} {
+  const rawBlocks = prose.replace(/\r\n/g, "\n").split(/\n{2,}/);
+  const blocks: ProseBlockUnit[] = [];
+  const sentences: IndexedProseSentence[] = [];
+  let nextIndex = 0;
+
+  for (const rawBlock of rawBlocks) {
+    const trimmed = rawBlock.trim();
+    if (!trimmed) continue;
+    if (isStructuralMarkdownBlock(trimmed)) {
+      blocks.push({ kind: "raw", text: trimmed });
+      continue;
+    }
+
+    // Preserve multi-line bullet/numbered lists or mixed heading + prose blocks line-by-line
+    const lines = trimmed.split("\n");
+    const hasHeadingOrTableLine = lines.some(
+      (l) =>
+        /^#{1,6}\s+/.test(l.trim()) || l.trim().startsWith("|") || /^:::figure\b/i.test(l.trim())
+    );
+    if (hasHeadingOrTableLine) {
+      blocks.push({ kind: "raw", text: trimmed });
+      continue;
+    }
+
+    const parts = splitParagraphIntoSentences(trimmed);
+    if (parts.length === 0) {
+      blocks.push({ kind: "raw", text: trimmed });
+      continue;
+    }
+
+    const indexed: IndexedProseSentence[] = parts.map((text) => {
+      const item = { index: nextIndex++, text };
+      sentences.push(item);
+      return item;
+    });
+    blocks.push({ kind: "paragraph", sentences: indexed });
+  }
+
+  return { blocks, sentences };
+}
+
+export function normalizeSentenceForVerification(sentence: string): string {
+  return sentence.trim().replace(/\s+/g, " ");
+}
+
+function stripCitationsAndPunct(text: string): string {
+  return text
+    .replace(/\[[^\]]*@[^\]]*\]/g, " ")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const CLAIM_MATCH_STOPWORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "that",
+  "with",
+  "from",
+  "this",
+  "were",
+  "have",
+  "been",
+  "into",
+  "their",
+  "they",
+  "which",
+  "also",
+  "than",
+  "such",
+  "more",
+  "most",
+  "only",
+]);
+
+function extractClaimContentWords(text: string): Set<string> {
+  return new Set(
+    stripCitationsAndPunct(text)
+      .split(" ")
+      .filter((w) => w.length >= 3 && !CLAIM_MATCH_STOPWORDS.has(w))
+  );
+}
+
+function extractSentenceCiteKeys(sentence: string): Set<string> {
+  const keys = new Set<string>();
+  const brackets = sentence.match(/\[([^\]]*@[^\]]*)\]/g) ?? [];
+  for (const bracket of brackets) {
+    for (const m of bracket.matchAll(/@([a-zA-Z0-9_:-]+)/g)) {
+      if (m[1]) keys.add(normalizeCiteKey(m[1]));
+    }
+  }
+  return keys;
+}
+
+export function resolveClaimSentenceIndex(
+  claim: { text: string; citeKey: string },
+  sentences: IndexedProseSentence[]
+): number | null {
+  if (sentences.length === 0) return null;
+  const cleanKey = normalizeCiteKey(claim.citeKey);
+  const rawClaim = claim.text.trim();
+  const normClaim = stripCitationsAndPunct(rawClaim);
+  const claimWords = extractClaimContentWords(rawClaim);
+
+  // 1. Exact raw substring or normalized containment (preferring sentences that also cite cleanKey)
+  const exactMatches = sentences.filter(
+    (s) =>
+      (rawClaim.length >= 8 && s.text.includes(rawClaim)) ||
+      (normClaim.length >= 8 && stripCitationsAndPunct(s.text).includes(normClaim))
+  );
+  if (exactMatches.length === 1) return exactMatches[0]!.index;
+  if (exactMatches.length > 1) {
+    const withKey = exactMatches.find((s) => extractSentenceCiteKeys(s.text).has(cleanKey));
+    return (withKey ?? exactMatches[0]!).index;
+  }
+
+  // 2. CiteKey-scoped lexical matching
+  const citingSentences = sentences.filter((s) => extractSentenceCiteKeys(s.text).has(cleanKey));
+  if (citingSentences.length > 0 && claimWords.size > 0) {
+    let bestIdx: number | null = null;
+    let bestRecall = 0;
+    let bestShared = 0;
+
+    for (const s of citingSentences) {
+      const sWords = extractClaimContentWords(s.text);
+      let shared = 0;
+      for (const w of claimWords) {
+        if (sWords.has(w)) shared++;
+      }
+      const recall = shared / claimWords.size;
+      if (recall > bestRecall || (recall === bestRecall && shared > bestShared)) {
+        bestRecall = recall;
+        bestShared = shared;
+        bestIdx = s.index;
+      }
+    }
+
+    if (
+      bestIdx !== null &&
+      (bestRecall >= 0.4 || (citingSentences.length === 1 && bestShared >= 1))
+    ) {
+      return bestIdx;
+    }
+  }
+
+  // 3. Global high-overlap fallback (handles paraphrased model claims or misplaced citeKey)
+  if (claimWords.size >= 3) {
+    let bestIdx: number | null = null;
+    let bestRecall = 0;
+    let bestShared = 0;
+    for (const s of sentences) {
+      const sWords = extractClaimContentWords(s.text);
+      let shared = 0;
+      for (const w of claimWords) {
+        if (sWords.has(w)) shared++;
+      }
+      const recall = shared / claimWords.size;
+      if (recall > bestRecall || (recall === bestRecall && shared > bestShared)) {
+        bestRecall = recall;
+        bestShared = shared;
+        bestIdx = s.index;
+      }
+    }
+    if (bestIdx !== null && bestRecall >= 0.65 && bestShared >= 3) {
+      return bestIdx;
+    }
+  }
+
+  return null;
+}
+
+export function removeUnsupportedSentencesFromProse(
+  prose: string,
+  unsupportedClaims: Array<{ text: string; citeKey: string; sentenceIndex?: number | null }>
+): { prose: string; removedCount: number; remainingUnsupportedCount: number } {
+  if (unsupportedClaims.length === 0) {
+    return { prose, removedCount: 0, remainingUnsupportedCount: 0 };
+  }
+
+  const parsed = splitProseIntoBlocksAndSentences(prose);
+  const removedIndices = new Set<number>();
+
+  for (const bad of unsupportedClaims) {
+    if (
+      typeof bad.sentenceIndex === "number" &&
+      parsed.sentences.some((s) => s.index === bad.sentenceIndex)
+    ) {
+      removedIndices.add(bad.sentenceIndex);
+      continue;
+    }
+    const resolved = resolveClaimSentenceIndex(bad, parsed.sentences);
+    if (resolved !== null) {
+      removedIndices.add(resolved);
+    }
+  }
+
+  const rebuiltBlocks: string[] = [];
+  for (const block of parsed.blocks) {
+    if (block.kind === "raw") {
+      rebuiltBlocks.push(block.text);
+      continue;
+    }
+    const kept = block.sentences
+      .filter((s) => !removedIndices.has(s.index))
+      .map((s) => s.text.trim())
+      .filter(Boolean);
+    if (kept.length > 0) {
+      rebuiltBlocks.push(kept.join(" "));
+    }
+  }
+
+  let cleanedProse = rebuiltBlocks.join("\n\n").trim();
+
+  // Fallback substring strip only for any unsupported claim that could not be resolved to a sentence index
+  for (const bad of unsupportedClaims) {
+    const resolvedIdx =
+      typeof bad.sentenceIndex === "number"
+        ? bad.sentenceIndex
+        : resolveClaimSentenceIndex(bad, parsed.sentences);
+    if (resolvedIdx === null && bad.text.trim().length >= 8 && cleanedProse.includes(bad.text)) {
+      cleanedProse = cleanedProse
+        .replace(bad.text, "")
+        .replace(/[ ]{2,}/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    }
+  }
+
+  // Re-check post-removal to confirm no targeted unsupported sentences survived in prose
+  const remainingSentences = splitProseIntoBlocksAndSentences(cleanedProse).sentences;
+  let remainingUnsupportedCount = 0;
+  for (const bad of unsupportedClaims) {
+    if (resolveClaimSentenceIndex(bad, remainingSentences) !== null) {
+      remainingUnsupportedCount++;
+    }
+  }
+
+  return {
+    prose: cleanedProse,
+    removedCount: removedIndices.size,
+    remainingUnsupportedCount,
+  };
+}
+
 function extractClaimsFromProse(
   prose: string,
   passages: RetrievedEvidencePassage[]
-): DraftClaimOutput[] {
+): Array<DraftClaimOutput & { sentenceIndex: number }> {
   const byKey = new Map(passages.map((p) => [p.citeKey, p]));
-  const extractedClaims: DraftClaimOutput[] = [];
+  const extractedClaims: Array<DraftClaimOutput & { sentenceIndex: number }> = [];
   const seen = new Set<string>();
-  const sentences = prose.split(/(?<=[.!?])\s+/).filter((s) => s.trim().length > 10);
+  const { sentences } = splitProseIntoBlocksAndSentences(prose);
 
   for (const sentence of sentences) {
-    const trimmedSentence = sentence.trim();
+    const trimmedSentence = sentence.text.trim();
+    if (trimmedSentence.length <= 10) continue;
     const bracketMatches = trimmedSentence.match(/\[([^\]]*@[^\]]*)\]/g) ?? [];
     for (const bracket of bracketMatches) {
       const keyMatches = bracket.match(/@([a-zA-Z0-9_:-]+)/g) ?? [];
       for (const rawKey of keyMatches) {
         const key = normalizeCiteKey(rawKey);
-        const dedupeKey = `${trimmedSentence}::${key}`;
+        const dedupeKey = `${sentence.index}::${key}`;
         if (seen.has(dedupeKey)) continue;
         const passage = byKey.get(key);
         if (passage) {
@@ -103,6 +404,7 @@ function extractClaimsFromProse(
             text: trimmedSentence,
             citeKey: key,
             passageId: passage.passageId,
+            sentenceIndex: sentence.index,
           });
         }
       }
@@ -803,89 +1105,136 @@ export async function draftAndVerifySection(
   let verifiedClaims: VerifiedSectionClaim[] = [];
   let rewriteAttempts = 0;
 
-  // For surgical revisions that only polish/clarify existing verified text without introducing
-  // any new [@citeKey] markers or expanding length by >25%, avoid redundant re-verification loops.
-  const extractCiteKeySet = (text: string): Set<string> => {
-    const keys = new Set<string>();
-    for (const m of text.matchAll(/@([a-zA-Z0-9_:-]+)/g)) {
-      if (m[1]) keys.add(m[1]);
-    }
-    return keys;
-  };
-  let skipVerifyForLightSurgical = false;
-  if (isSurgicalRevision && input.existingSectionProse) {
-    const oldKeys = extractCiteKeySet(input.existingSectionProse);
-    const newKeys = extractCiteKeySet(currentDraft.prose);
-    const addedNewCitation = Array.from(newKeys).some((k) => !oldKeys.has(k));
-    const oldWords = Math.max(1, countWords(input.existingSectionProse));
-    const newWords = countWords(currentDraft.prose);
-    const expandedSignificantly = newWords > oldWords * 1.25 + 60;
-    if (!addedNewCitation && !expandedSignificantly) {
-      skipVerifyForLightSurgical = true;
-      verifiedClaims = extractClaimsFromProse(currentDraft.prose, input.passages)
-        .map((c) => {
-          const psg = passageById.get(c.passageId) ?? passageByKey.get(c.citeKey);
-          if (!psg) return null;
-          return {
-            text: c.text,
-            citationId: psg.citationId,
-            citeKey: psg.citeKey,
-            passageId: psg.passageId,
-            verdict: "supported" as ClaimVerdict,
-            verified: true,
-            verifierNotes: "Preserved from previously verified section.",
-          };
-        })
-        .filter((x): x is VerifiedSectionClaim => x !== null);
-    }
-  }
+  // During surgical revision, ONLY sentences that still exist verbatim (modulo whitespace) in the
+  // previously verified section may be marked preserved; every newly added or modified cited
+  // sentence MUST pass through the fact-checker regardless of length delta or reused citeKeys.
+  const existingVerifiedSentences =
+    isSurgicalRevision && input.existingSectionProse
+      ? new Set(
+          splitProseIntoBlocksAndSentences(input.existingSectionProse).sentences.map((s) =>
+            normalizeSentenceForVerification(s.text)
+          )
+        )
+      : null;
 
-  const maxVerifyRewrites = skipVerifyForLightSurgical
-    ? -1
-    : isSurgicalRevision
-      ? 0
-      : WRITING_CONFIG.retries.maxClaimVerifyRewrites;
+  const maxVerifyRewrites = isSurgicalRevision
+    ? Math.min(1, WRITING_CONFIG.retries.maxClaimVerifyRewrites)
+    : WRITING_CONFIG.retries.maxClaimVerifyRewrites;
+
+  type AnchoredTraceableClaim = {
+    claim: DraftClaimOutput;
+    passage: RetrievedEvidencePassage;
+    sentenceIndex: number | null;
+  };
 
   for (let attempt = 0; attempt <= maxVerifyRewrites; attempt++) {
-    const resolvedFromModel = currentDraft.claims
+    const { sentences: proseSentences } = splitProseIntoBlocksAndSentences(currentDraft.prose);
+    const sentenceByIndex = new Map(proseSentences.map((s) => [s.index, s.text]));
+
+    const resolvedFromModel: AnchoredTraceableClaim[] = currentDraft.claims
       .map((c) => {
         const cleanKey = normalizeCiteKey(c.citeKey);
         const byId = passageById.get(c.passageId.trim());
         const byKey = passageByKey.get(cleanKey);
         const psg = byId && byId.citeKey === cleanKey ? byId : byKey;
         if (!psg) return null;
+        const sentenceIndex = resolveClaimSentenceIndex(
+          { text: c.text, citeKey: psg.citeKey },
+          proseSentences
+        );
         return {
           claim: { ...c, citeKey: psg.citeKey, passageId: psg.passageId },
           passage: psg,
+          sentenceIndex,
         };
       })
-      .filter(
-        (x): x is { claim: DraftClaimOutput; passage: RetrievedEvidencePassage } => x !== null
-      );
+      .filter((x): x is AnchoredTraceableClaim => x !== null);
 
-    const traceableClaims =
-      resolvedFromModel.length > 0
-        ? resolvedFromModel
-        : extractClaimsFromProse(currentDraft.prose, input.passages)
-            .map((c) => {
-              const psg = passageById.get(c.passageId) ?? passageByKey.get(c.citeKey);
-              return psg ? { claim: c, passage: psg } : null;
-            })
-            .filter(
-              (x): x is { claim: DraftClaimOutput; passage: RetrievedEvidencePassage } => x !== null
-            );
+    const extractedFromProse: AnchoredTraceableClaim[] = extractClaimsFromProse(
+      currentDraft.prose,
+      input.passages
+    )
+      .map((c): AnchoredTraceableClaim | null => {
+        const modelMatch = resolvedFromModel.find(
+          (m) => m.sentenceIndex === c.sentenceIndex && m.claim.citeKey === c.citeKey
+        );
+        const psg =
+          modelMatch?.passage ?? passageById.get(c.passageId) ?? passageByKey.get(c.citeKey);
+        if (!psg) return null;
+        return {
+          claim: {
+            text: c.text,
+            citeKey: psg.citeKey,
+            passageId: psg.passageId,
+          },
+          passage: psg,
+          sentenceIndex: c.sentenceIndex,
+        };
+      })
+      .filter((x): x is AnchoredTraceableClaim => x !== null);
+
+    // In surgical revision mode, always audit every cited sentence present in the revised prose
+    // (plus any additional resolved model claims not already represented) so newly written cited
+    // sentences cannot slip past verification by being omitted from the JSON claims array.
+    let traceableClaims: AnchoredTraceableClaim[];
+    if (existingVerifiedSentences) {
+      const seenPairs = new Set<string>(
+        extractedFromProse.map((c) => `${c.sentenceIndex ?? "none"}::${c.claim.citeKey}`)
+      );
+      traceableClaims = [...extractedFromProse];
+      for (const m of resolvedFromModel) {
+        const key = `${m.sentenceIndex ?? "none"}::${m.claim.citeKey}`;
+        if (!seenPairs.has(key)) {
+          seenPairs.add(key);
+          traceableClaims.push(m);
+        }
+      }
+    } else {
+      traceableClaims = resolvedFromModel.length > 0 ? resolvedFromModel : extractedFromProse;
+    }
 
     if (traceableClaims.length === 0) {
       verifiedClaims = [];
       break;
     }
 
+    const preservedClaims: Array<VerifiedSectionClaim & { sentenceIndex: number | null }> = [];
+    const claimsToVerify: AnchoredTraceableClaim[] = [];
+
+    for (const pair of traceableClaims) {
+      const sentenceText =
+        pair.sentenceIndex !== null ? sentenceByIndex.get(pair.sentenceIndex) : undefined;
+      if (
+        existingVerifiedSentences &&
+        sentenceText &&
+        existingVerifiedSentences.has(normalizeSentenceForVerification(sentenceText))
+      ) {
+        preservedClaims.push({
+          text: pair.claim.text,
+          citationId: pair.passage.citationId,
+          citeKey: pair.passage.citeKey,
+          passageId: pair.passage.passageId,
+          verdict: "supported",
+          verified: true,
+          verifierNotes: "Preserved from previously verified section.",
+          sentenceIndex: pair.sentenceIndex,
+        });
+      } else {
+        claimsToVerify.push(pair);
+      }
+    }
+
+    if (claimsToVerify.length === 0) {
+      verifiedClaims = preservedClaims.map(({ sentenceIndex: _idx, ...rest }) => rest);
+      break;
+    }
+
     const verifyPrompt = [
       "Verify each factual claim against its paired source passage.",
-      "Mark a claim 'supported' if the passage supports it, 'partly_supported' if it synthesizes or frames the finding broadly without contradicting the passage, or 'unsupported' ONLY if the claim fabricates facts or contradicts the passage.",
+      "Mark a claim 'supported' if the passage directly supports it, 'partly_supported' if it accurately synthesizes or frames ideas grounded in the passage without adding unstated specifics, or 'unsupported' if the claim contradicts the passage, fabricates facts, or introduces specific figures, mechanisms, populations, or findings that the passage does not mention.",
       'Return ONLY JSON: { "results": [{ "index": 0, "verdict": "supported|partly_supported|unsupported", "notes": "..." }] }.',
       "",
-      ...traceableClaims.map(
+      ...claimsToVerify.map(
         (pair, idx) =>
           `[${idx}] CLAIM: ${pair.claim.text}\nPASSAGE (${pair.passage.passageId} / @${pair.passage.citeKey}): ${pair.passage.text}`
       ),
@@ -899,9 +1248,9 @@ export async function draftAndVerifySection(
         task: "verify",
         thinkingLevel: "LOW",
         system:
-          "You are a strict academic fact-checker. Flag fabricated or contradicted claims as unsupported, while allowing accurate academic synthesis backed by the passage.",
+          "You are a strict academic fact-checker. Mark a claim unsupported whenever it contradicts the passage or states specific facts, figures, or findings not present in the passage; allow partly_supported only for accurate high-level synthesis grounded in the passage.",
         messages: [{ role: "user", content: verifyPrompt }],
-        maxTokens: Math.min(4096, Math.max(1600, traceableClaims.length * 140)),
+        maxTokens: Math.min(4096, Math.max(1600, claimsToVerify.length * 140)),
         temperature: 0.0,
         spendCapUsd: input.spendCapUsd,
       },
@@ -923,36 +1272,53 @@ export async function draftAndVerifySection(
       }
     }
 
-    verifiedClaims = traceableClaims.map((pair, idx) => {
-      const outcome = verdictByIdx.get(idx) ?? {
-        verdict: "unsupported" as const,
-        notes: "Verifier did not confirm support.",
-      };
-      return {
-        text: pair.claim.text,
-        citationId: pair.passage.citationId,
-        citeKey: pair.passage.citeKey,
-        passageId: pair.passage.passageId,
-        verdict: outcome.verdict,
-        // Only genuinely unsupported claims fail verification; partly_supported synthesis
-        // does not trigger expensive full-section rewrite cascades.
-        verified: outcome.verdict === "supported" || outcome.verdict === "partly_supported",
-        verifierNotes: outcome.notes,
-      };
-    });
+    const checkedClaims: Array<VerifiedSectionClaim & { sentenceIndex: number | null }> =
+      claimsToVerify.map((pair, idx) => {
+        const outcome = verdictByIdx.get(idx) ?? {
+          verdict: "unsupported" as const,
+          notes: "Verifier did not confirm support.",
+        };
+        return {
+          text: pair.claim.text,
+          citationId: pair.passage.citationId,
+          citeKey: pair.passage.citeKey,
+          passageId: pair.passage.passageId,
+          verdict: outcome.verdict,
+          // Only genuinely unsupported claims fail verification; partly_supported synthesis
+          // does not trigger expensive full-section rewrite cascades.
+          verified: outcome.verdict === "supported" || outcome.verdict === "partly_supported",
+          verifierNotes: outcome.notes,
+          sentenceIndex: pair.sentenceIndex,
+        };
+      });
 
-    const unsupported = verifiedClaims.filter((c) => c.verdict === "unsupported");
+    const allAttemptClaims = [...preservedClaims, ...checkedClaims];
+    const unsupported = checkedClaims.filter((c) => c.verdict === "unsupported");
+
     if (unsupported.length === 0 || attempt === maxVerifyRewrites) {
+      let removedSentenceIndices = new Set<number>();
       if (unsupported.length > 0) {
-        let cleanedProse = currentDraft.prose;
-        for (const bad of unsupported) {
-          cleanedProse = cleanedProse
-            .replace(bad.text, "")
-            .replace(/[ ]{2,}/g, " ")
-            .trim();
-        }
-        currentDraft = { ...currentDraft, prose: cleanedProse || currentDraft.prose };
+        const removal = removeUnsupportedSentencesFromProse(
+          currentDraft.prose,
+          unsupported.map((u) => ({
+            text: u.text,
+            citeKey: u.citeKey,
+            sentenceIndex: u.sentenceIndex,
+          }))
+        );
+        removedSentenceIndices = new Set(
+          unsupported
+            .map((u) => u.sentenceIndex)
+            .filter((idx): idx is number => typeof idx === "number")
+        );
+        currentDraft = { ...currentDraft, prose: removal.prose };
       }
+      verifiedClaims = allAttemptClaims
+        .filter(
+          (c) =>
+            c.verified && (c.sentenceIndex === null || !removedSentenceIndices.has(c.sentenceIndex))
+        )
+        .map(({ sentenceIndex: _idx, ...rest }) => rest);
       break;
     }
 

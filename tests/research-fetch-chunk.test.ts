@@ -21,6 +21,18 @@ describe("SSRF URL and redirect protection", () => {
     expect(checkPublicHttpUrl("http://172.16.0.1/internal").safe).toBe(false);
     expect(checkPublicHttpUrl("http://192.168.1.10/router").safe).toBe(false);
     expect(checkPublicHttpUrl("http://[::1]:8080/").safe).toBe(false);
+    expect(checkPublicHttpUrl("http://[::ffff:127.0.0.1]/").safe).toBe(false);
+    expect(checkPublicHttpUrl("http://[::ffff:7f00:1]/").safe).toBe(false);
+    expect(checkPublicHttpUrl("http://[::ffff:169.254.169.254]/latest/meta-data/").safe).toBe(
+      false
+    );
+    expect(checkPublicHttpUrl("http://[::ffff:10.0.0.1]/").safe).toBe(false);
+    expect(checkPublicHttpUrl("http://[::ffff:192.168.1.1]/").safe).toBe(false);
+    expect(checkPublicHttpUrl("http://[64:ff9b::127.0.0.1]/").safe).toBe(false);
+    expect(checkPublicHttpUrl("http://[::127.0.0.1]/").safe).toBe(false);
+    expect(checkPublicHttpUrl("http://[ff02::1]/").safe).toBe(false);
+    expect(checkPublicHttpUrl("http://[2606:4700:4700::1111]/").safe).toBe(true);
+    expect(checkPublicHttpUrl("http://[::ffff:8.8.8.8]/").safe).toBe(true);
     expect(checkPublicHttpUrl("http://localhost:3000/").safe).toBe(false);
     expect(checkPublicHttpUrl("file:///etc/passwd").safe).toBe(false);
     expect(checkPublicHttpUrl("http://2130706433/").safe).toBe(false);

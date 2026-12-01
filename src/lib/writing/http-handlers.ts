@@ -411,6 +411,46 @@ export async function handleStartChapter(
   }
   const runId = `crun_${crypto.randomUUID()}`;
   const creditsRequired = estimateChapterCredits(target.pageBudget);
+  const previousStatus = target.status;
+  const previousStartedAt = target.startedAt;
+
+  // Atomically claim the chapter before reserving credits or launching a workflow so concurrent
+  // double-clicks or retries cannot double-charge or start competing workflows (Rule NN-7).
+  const claimed = await deps.db
+    .update(chapters)
+    .set({ status: "queued", startedAt: previousStartedAt ?? now, updatedAt: now })
+    .where(
+      and(
+        eq(chapters.id, target.id),
+        eq(chapters.status, previousStatus),
+        inArray(chapters.status, ["not_started", "needs_attention", "ready", "approved"])
+      )
+    )
+    .returning({ id: chapters.id });
+
+  if (claimed.length === 0) {
+    const [latest] = await deps.db
+      .select({ status: chapters.status, workflowInstanceId: chapters.workflowInstanceId })
+      .from(chapters)
+      .where(eq(chapters.id, target.id))
+      .limit(1);
+    if (latest && (latest.status === "queued" || latest.status === "writing")) {
+      return jsonNoStore(
+        {
+          ok: true,
+          alreadyRunning: true,
+          chapterId: target.id,
+          workflowInstanceId: latest.workflowInstanceId,
+        },
+        202
+      );
+    }
+    return jsonNoStore(
+      { ok: false, error: `${unitLabel} status changed. Please refresh and try again.` },
+      409
+    );
+  }
+
   let reservationId: string;
 
   try {
@@ -425,6 +465,11 @@ export async function handleStartChapter(
     });
     reservationId = reserved.reservationId;
   } catch (err) {
+    await deps.db
+      .update(chapters)
+      .set({ status: previousStatus, startedAt: previousStartedAt, updatedAt: now })
+      .where(and(eq(chapters.id, target.id), eq(chapters.status, "queued")));
+
     if (err instanceof BillingError) {
       if (err.code === "ACCOUNT_ON_HOLD") {
         return jsonNoStore({ ok: false, code: err.code, error: err.message }, err.status);
@@ -443,17 +488,12 @@ export async function handleStartChapter(
     throw err;
   }
 
-  const previousStatus = target.status;
   let workflowInstanceId: string | null = null;
-
-  await deps.db
-    .update(chapters)
-    .set({ status: "queued", startedAt: target.startedAt ?? now, updatedAt: now })
-    .where(eq(chapters.id, target.id));
 
   if (deps.workflowLauncher) {
     try {
       const instance = await deps.workflowLauncher.create({
+        id: runId,
         params: {
           runId,
           projectId: auth.project.id,
@@ -473,8 +513,8 @@ export async function handleStartChapter(
     } catch {
       await deps.db
         .update(chapters)
-        .set({ status: previousStatus, updatedAt: now })
-        .where(eq(chapters.id, target.id));
+        .set({ status: previousStatus, startedAt: previousStartedAt, updatedAt: now })
+        .where(and(eq(chapters.id, target.id), eq(chapters.status, "queued")));
       await refundChapterReservation(
         deps.db,
         reservationId,
@@ -689,6 +729,34 @@ export async function handleRequestChapterChanges(
   const revisionSpendCapUsd = isTargetedSectionRun
     ? WRITING_CONFIG.limits.sectionRevisionSpendCapUsd
     : WRITING_CONFIG.limits.maxRevisionSpendCapUsd;
+  const previousStatus = target.status;
+  const previousStartedAt = target.startedAt;
+
+  // Atomically claim the chapter before reserving credits so concurrent revision clicks cannot
+  // double-charge or launch duplicate workflows (Rule NN-7).
+  const claimed = await deps.db
+    .update(chapters)
+    .set({ status: "queued", startedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(chapters.id, target.id),
+        eq(chapters.status, previousStatus),
+        inArray(chapters.status, ["ready", "approved"])
+      )
+    )
+    .returning({ id: chapters.id });
+
+  if (claimed.length === 0) {
+    return jsonNoStore(
+      {
+        ok: false,
+        error:
+          "A run for this chapter is already in progress. Wait for it to finish before requesting changes.",
+      },
+      409
+    );
+  }
+
   let reservationId: string;
 
   try {
@@ -705,6 +773,11 @@ export async function handleRequestChapterChanges(
     });
     reservationId = reserved.reservationId;
   } catch (err) {
+    await deps.db
+      .update(chapters)
+      .set({ status: previousStatus, startedAt: previousStartedAt, updatedAt: now })
+      .where(and(eq(chapters.id, target.id), eq(chapters.status, "queued")));
+
     if (err instanceof BillingError) {
       if (err.code === "ACCOUNT_ON_HOLD") {
         return jsonNoStore({ ok: false, code: err.code, error: err.message }, err.status);
@@ -723,17 +796,12 @@ export async function handleRequestChapterChanges(
     throw err;
   }
 
-  const previousStatus = target.status;
   let workflowInstanceId: string | null = null;
-
-  await deps.db
-    .update(chapters)
-    .set({ status: "queued", startedAt: now, updatedAt: now })
-    .where(eq(chapters.id, target.id));
 
   if (deps.workflowLauncher) {
     try {
       const instance = await deps.workflowLauncher.create({
+        id: runId,
         params: {
           mode: target.chapterType === "assignment" ? "assignment" : "chapter",
           runId,
@@ -755,8 +823,8 @@ export async function handleRequestChapterChanges(
     } catch {
       await deps.db
         .update(chapters)
-        .set({ status: previousStatus, updatedAt: now })
-        .where(eq(chapters.id, target.id));
+        .set({ status: previousStatus, startedAt: previousStartedAt, updatedAt: now })
+        .where(and(eq(chapters.id, target.id), eq(chapters.status, "queued")));
       await refundChapterReservation(
         deps.db,
         reservationId,
@@ -978,24 +1046,94 @@ export async function handleStartAssignment(
 
   let chapterId = existingCh?.id;
   const previousStatus = existingCh?.status ?? "not_started";
+  const previousStartedAt = existingCh?.startedAt ?? null;
   let createdNewChapter = false;
 
+  // Atomically claim (or insert as queued) before reserving credits so simultaneous start clicks
+  // cannot double-charge or launch duplicate assignment workflows (Rule NN-7).
   if (!chapterId) {
     chapterId = `chp_${crypto.randomUUID()}`;
     createdNewChapter = true;
-    await deps.db.insert(chapters).values({
-      id: chapterId,
-      projectId: auth.project.id,
-      number: 1,
-      title: auth.project.title,
-      chapterType: "assignment",
-      pageBudget: targetPages,
-      wordBudget: targetPages * wpp,
-      isAutoReferences: false,
-      status: "not_started",
-      createdAt: now,
-      updatedAt: now,
-    });
+    try {
+      await deps.db.insert(chapters).values({
+        id: chapterId,
+        projectId: auth.project.id,
+        number: 1,
+        title: auth.project.title,
+        chapterType: "assignment",
+        pageBudget: targetPages,
+        wordBudget: targetPages * wpp,
+        isAutoReferences: false,
+        status: "queued",
+        startedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      if (!/unique|constraint/i.test(msg)) {
+        throw err;
+      }
+      const [concurrentCh] = await deps.db
+        .select({
+          id: chapters.id,
+          status: chapters.status,
+          workflowInstanceId: chapters.workflowInstanceId,
+        })
+        .from(chapters)
+        .where(and(eq(chapters.projectId, auth.project.id), eq(chapters.number, 1)))
+        .limit(1);
+      if (concurrentCh && (concurrentCh.status === "queued" || concurrentCh.status === "writing")) {
+        return jsonNoStore(
+          {
+            ok: true,
+            alreadyRunning: true,
+            chapterId: concurrentCh.id,
+            workflowInstanceId: concurrentCh.workflowInstanceId,
+          },
+          202
+        );
+      }
+      return jsonNoStore(
+        { ok: false, error: "Assignment status changed. Please refresh and try again." },
+        409
+      );
+    }
+  } else {
+    const claimed = await deps.db
+      .update(chapters)
+      .set({ status: "queued", startedAt: previousStartedAt ?? now, updatedAt: now })
+      .where(
+        and(
+          eq(chapters.id, chapterId),
+          eq(chapters.status, previousStatus),
+          inArray(chapters.status, ["not_started", "needs_attention", "ready", "approved"])
+        )
+      )
+      .returning({ id: chapters.id });
+
+    if (claimed.length === 0) {
+      const [latest] = await deps.db
+        .select({ status: chapters.status, workflowInstanceId: chapters.workflowInstanceId })
+        .from(chapters)
+        .where(eq(chapters.id, chapterId))
+        .limit(1);
+      if (latest && (latest.status === "queued" || latest.status === "writing")) {
+        return jsonNoStore(
+          {
+            ok: true,
+            alreadyRunning: true,
+            chapterId,
+            workflowInstanceId: latest.workflowInstanceId,
+          },
+          202
+        );
+      }
+      return jsonNoStore(
+        { ok: false, error: "Assignment status changed. Please refresh and try again." },
+        409
+      );
+    }
   }
 
   let reservationId: string;
@@ -1013,6 +1151,11 @@ export async function handleStartAssignment(
   } catch (err) {
     if (createdNewChapter) {
       await deps.db.delete(chapters).where(eq(chapters.id, chapterId));
+    } else {
+      await deps.db
+        .update(chapters)
+        .set({ status: previousStatus, startedAt: previousStartedAt, updatedAt: now })
+        .where(and(eq(chapters.id, chapterId), eq(chapters.status, "queued")));
     }
     if (err instanceof BillingError) {
       if (err.code === "ACCOUNT_ON_HOLD") {
@@ -1032,15 +1175,11 @@ export async function handleStartAssignment(
     throw err;
   }
 
-  await deps.db
-    .update(chapters)
-    .set({ status: "queued", startedAt: existingCh?.startedAt ?? now, updatedAt: now })
-    .where(eq(chapters.id, chapterId));
-
   let workflowInstanceId: string | null = null;
   if (deps.workflowLauncher) {
     try {
       const instance = await deps.workflowLauncher.create({
+        id: runId,
         params: {
           mode: "assignment",
           runId,
@@ -1058,16 +1197,20 @@ export async function handleStartAssignment(
         .set({ workflowInstanceId, updatedAt: now })
         .where(eq(chapters.id, chapterId));
     } catch {
-      await deps.db
-        .update(chapters)
-        .set({ status: previousStatus, updatedAt: now })
-        .where(eq(chapters.id, chapterId));
       await refundChapterReservation(
         deps.db,
         reservationId,
         "Assignment workflow failed to start",
         now
       );
+      if (createdNewChapter) {
+        await deps.db.delete(chapters).where(eq(chapters.id, chapterId));
+      } else {
+        await deps.db
+          .update(chapters)
+          .set({ status: previousStatus, startedAt: previousStartedAt, updatedAt: now })
+          .where(and(eq(chapters.id, chapterId), eq(chapters.status, "queued")));
+      }
       return jsonNoStore(
         {
           ok: false,

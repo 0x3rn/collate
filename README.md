@@ -1,6 +1,6 @@
 # Collate
 
-Evidence-bound research and long-form academic drafting built on **Cloudflare Workers** (`vinext`, D1, R2, Workflows, Workers AI, Vectorize, AI Gateway, and Browser Run).
+Evidence-bound research and long-form academic drafting built on **Cloudflare Workers** (`vinext`, D1, R2, Workflows, Workers AI, Cloudflare Email Sending, optional AI Gateway, and Browser Run).
 
 Collate verifies whether enough credible scholarly and web sources exist before writing (**Rule NN-1**), formats references deterministically from verified metadata (**Rule NN-2**), traces every factual claim to a stored passage (**Rule NN-3**), refuses to fabricate empirical results data (**Rule NN-4**), runs layered originality gates (**Rule NN-6**), drafts durably one chapter at a time (**Rules NN-7 & NN-8**), and exports server-rendered PDF and Word (`.docx`) documents (**Rule NN-9**).
 
@@ -32,7 +32,7 @@ Configure secrets in Cloudflare Workers (never commit `.dev.vars`):
 
 - **AI & Search:** Configure only the API key(s) for the provider(s) referenced by `LLM_MODEL_DRAFT`, `LLM_MODEL_VERIFY`, `LLM_MODEL_EXTRACT`, and `LLM_MODEL_CLASSIFY` in `wrangler.jsonc` — mix freely across Google (`GEMINI_API_KEY`, defaults to `GEMINI_API_BACKEND=vertex-express` + non-secret `GOOGLE_CLOUD_PROJECT` in `wrangler.jsonc` for `locations/global` Gemini 4 models), DeepSeek (`DEEPSEEK_API_KEY`), OpenAI (`OPENAI_API_KEY`), and Anthropic (`ANTHROPIC_API_KEY`). Optional Cloudflare AI Gateway proxy is **off by default** (`"USE_CLOUDFLARE_AI_GATEWAY": "false"` in `wrangler.jsonc`) even if gateway tokens are stored in secrets; change `USE_CLOUDFLARE_AI_GATEWAY` to `"true"` in `wrangler.jsonc` (alongside `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_GATEWAY_ID`, and `CLOUDFLARE_AI_GATEWAY_TOKEN` in Worker secrets) whenever you want requests proxied through Cloudflare AI Gateway. Search keys: `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `SCHOLARLY_CONTACT_EMAIL` (optional `SEMANTIC_SCHOLAR_API_KEY`, `CORE_API_KEY`).
 - **Security & Auth:** `APP_URL`, `EXPORT_SIGNING_SECRET`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `INTERNAL_SMOKE_TOKEN`, `ADMIN_EMAILS`
-- **Email:** `EMAIL_PROVIDER`, `EMAIL_FROM`, `RESEND_API_KEY`
+- **Email:** `EMAIL_PROVIDER` (`cloudflare` via the `EMAIL` `send_email` binding in production; `console` for local/staging; or optional `resend` with `RESEND_API_KEY`), `EMAIL_FROM`, `EMAIL_REPLY_TO`
 - **Payments:** `PAYSTACK_SECRET_KEY` (NGN), `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_ENVIRONMENT` (`production` or `sandbox`), `POLAR_PRODUCT_ID_STARTER`, `POLAR_PRODUCT_ID_PROJECT`, `POLAR_PRODUCT_ID_THESIS` (USD via Polar.sh Merchant of Record)
 - **Observability:** `SENTRY_DSN`
 

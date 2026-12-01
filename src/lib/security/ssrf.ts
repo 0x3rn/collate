@@ -28,11 +28,23 @@ function isPrivateIpv4(host: string): boolean {
   return false;
 }
 
+function decodeEmbeddedIpv4(suffix: string): string | null {
+  if (suffix.includes(".")) {
+    return suffix;
+  }
+  const hexPair = suffix.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (!hexPair) return null;
+  const hi = Number.parseInt(hexPair[1]!, 16);
+  const lo = Number.parseInt(hexPair[2]!, 16);
+  if (Number.isNaN(hi) || Number.isNaN(lo)) return null;
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 function isBlockedIpv6(rawHost: string): boolean {
   const host = rawHost.replace(/^\[/, "").replace(/\]$/, "").toLowerCase();
   if (!host.includes(":")) return false;
   if (host === "::" || host === "::1") return true;
-  if (host.startsWith("fc") || host.startsWith("fd")) return true;
+  if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("ff")) return true;
   if (
     host.startsWith("fe8") ||
     host.startsWith("fe9") ||
@@ -41,10 +53,20 @@ function isBlockedIpv6(rawHost: string): boolean {
   ) {
     return true;
   }
-  if (host.startsWith("::ffff:")) {
-    const mapped = host.slice("::ffff:".length);
-    if (isPrivateIpv4(mapped)) return true;
+
+  // WHATWG URL normalizes IPv4-mapped (::ffff:127.0.0.1 -> ::ffff:7f00:1), IPv4-translated
+  // (::ffff:0:127.0.0.1), NAT64 (64:ff9b::127.0.0.1), and deprecated IPv4-compatible (::127.0.0.1)
+  // addresses into two 16-bit hex groups. Decode both hex and dotted-quad forms before checking.
+  const embeddedPrefixes = ["::ffff:0:", "::ffff:", "64:ff9b::", "::"];
+  for (const prefix of embeddedPrefixes) {
+    if (!host.startsWith(prefix)) continue;
+    const remainder = host.slice(prefix.length);
+    const decoded = decodeEmbeddedIpv4(remainder);
+    if (decoded && isPrivateIpv4(decoded)) {
+      return true;
+    }
   }
+
   return false;
 }
 

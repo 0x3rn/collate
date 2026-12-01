@@ -17,6 +17,8 @@ import {
   draftAndVerifySection,
   isWorkStructureSection,
   normalizeCiteKey,
+  removeUnsupportedSentencesFromProse,
+  splitProseIntoBlocksAndSentences,
 } from "@/lib/writing/section-pipeline";
 import {
   isEmDashOnlyRequest,
@@ -648,5 +650,318 @@ describe("Phase 7 — Verified Evidence Passage Retrieval & D1 Writing Constrain
     expect(capturedUser).toContain("Chapter 5: Discussion and Conclusion");
     expect(result.claims).toHaveLength(0);
     expect(result.prose).toContain("five chapters");
+  });
+
+  it("verifies newly added or edited sentences during light surgical revisions even when reusing existing citeKeys", async () => {
+    const passages = [
+      {
+        passageId: "psg_s1",
+        sourceId: "src_s1",
+        citationId: "cit_s1",
+        citeKey: "poncedvila2026",
+        sourceTitle: "Beetroot Juice Meta-Analysis",
+        year: 2026,
+        location: "results",
+        text: "Beetroot juice supplementation reduced oxidative stress markers across seven clinical trials.",
+        score: 0.95,
+      },
+    ];
+
+    const existingProse =
+      "Beetroot juice supplementation reduced oxidative stress markers across seven clinical trials [@poncedvila2026].";
+
+    // Case A: Light surgical revision adds a fabricated sentence reusing the SAME citeKey (<25% + 60w growth)
+    const verifiedPrompts: string[] = [];
+    const resNewClaim = await draftAndVerifySection(
+      {
+        workflowId: "wf_surg_1",
+        projectId: "prj_w",
+        topic: "Beetroot oxidative stress",
+        chapterTitle: "Literature Review",
+        sectionHeading: "Antioxidant Effects of Beetroot",
+        wordBudget: 250,
+        spelling: "uk",
+        priorSummaryText: "",
+        glossaryText: "",
+        passages,
+        existingSectionProse: existingProse,
+        revisionInstructions: "Add a sentence explaining hepatic outcomes.",
+        spendCapUsd: 1,
+      },
+      {
+        db,
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: "acct_1",
+          CLOUDFLARE_AI_GATEWAY_ID: "gw_1",
+          ANTHROPIC_API_KEY: "sk-ant-test",
+          APP_ENV: "dev",
+        },
+        fetchFn: async (_url, init) => {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            system?: string;
+            messages?: Array<{ content?: string }>;
+          };
+          const userMsg = body.messages?.[0]?.content ?? "";
+          if ((body.system ?? "").includes("fact-checker")) {
+            verifiedPrompts.push(userMsg);
+            return Response.json({
+              id: "msg_v_surg",
+              model: "claude-sonnet-4-5",
+              stop_reason: "end_turn",
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    results: [
+                      {
+                        index: 0,
+                        verdict: "unsupported",
+                        notes: "Passage does not mention cirrhosis reversal.",
+                      },
+                    ],
+                  }),
+                },
+              ],
+              usage: { input_tokens: 60, output_tokens: 30 },
+            });
+          }
+          // Both initial surgical draft and rewrite keep the fabricated sentence reusing @poncedvila2026
+          return Response.json({
+            id: "msg_d_surg",
+            model: "claude-sonnet-4-5",
+            stop_reason: "end_turn",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  prose:
+                    "Beetroot juice supplementation reduced oxidative stress markers across seven clinical trials [@poncedvila2026]. It also reversed advanced liver cirrhosis in 99% of human patients [@poncedvila2026].",
+                  claims: [],
+                }),
+              },
+            ],
+            usage: { input_tokens: 80, output_tokens: 60 },
+          });
+        },
+        nowFn: () => now.getTime(),
+      }
+    );
+
+    // Must have invoked the fact-checker ONLY on the newly added sentence, NOT skipped it
+    expect(verifiedPrompts.length).toBeGreaterThanOrEqual(1);
+    expect(verifiedPrompts[0]).toContain("[0] CLAIM: It also reversed advanced liver cirrhosis");
+    expect(verifiedPrompts[0]).not.toContain("[1] CLAIM:");
+    // Unchanged sentence preserved; unsupported new sentence cleanly stripped from prose & claims
+    expect(resNewClaim.prose).toContain("seven clinical trials [@poncedvila2026]");
+    expect(resNewClaim.prose).not.toContain("cirrhosis");
+    expect(resNewClaim.claims).toHaveLength(1);
+    expect(resNewClaim.claims[0]?.verifierNotes).toBe(
+      "Preserved from previously verified section."
+    );
+
+    // Case B: Pure polish of an uncited transition where all cited sentences stay verbatim -> 0 verifier calls
+    let verbatimVerifyCalls = 0;
+    const resVerbatim = await draftAndVerifySection(
+      {
+        workflowId: "wf_surg_2",
+        projectId: "prj_w",
+        topic: "Beetroot oxidative stress",
+        chapterTitle: "Literature Review",
+        sectionHeading: "Antioxidant Effects of Beetroot",
+        wordBudget: 250,
+        spelling: "uk",
+        priorSummaryText: "",
+        glossaryText: "",
+        passages,
+        existingSectionProse: `In summary, current findings are clear. ${existingProse}`,
+        revisionInstructions: "Tighten the opening transition sentence.",
+        spendCapUsd: 1,
+      },
+      {
+        db,
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: "acct_1",
+          CLOUDFLARE_AI_GATEWAY_ID: "gw_1",
+          ANTHROPIC_API_KEY: "sk-ant-test",
+          APP_ENV: "dev",
+        },
+        fetchFn: async (_url, init) => {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { system?: string };
+          if ((body.system ?? "").includes("fact-checker")) {
+            verbatimVerifyCalls++;
+            return Response.json({
+              id: "msg_v_unused",
+              model: "claude-sonnet-4-5",
+              stop_reason: "end_turn",
+              content: [{ type: "text", text: JSON.stringify({ results: [] }) }],
+              usage: { input_tokens: 10, output_tokens: 10 },
+            });
+          }
+          return Response.json({
+            id: "msg_d_verb",
+            model: "claude-sonnet-4-5",
+            stop_reason: "end_turn",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  prose: `Current findings are consistent. ${existingProse}`,
+                  claims: [],
+                }),
+              },
+            ],
+            usage: { input_tokens: 60, output_tokens: 40 },
+          });
+        },
+        nowFn: () => now.getTime(),
+      }
+    );
+
+    expect(verbatimVerifyCalls).toBe(0);
+    expect(resVerbatim.claims).toHaveLength(1);
+    expect(resVerbatim.claims[0]?.verifierNotes).toBe(
+      "Preserved from previously verified section."
+    );
+  });
+
+  it("removes unsupported sentences by sentence index even when model claim text differs from prose", async () => {
+    const sampleProse = [
+      "### 2.1.1 Antioxidant evidence",
+      "Smith et al. reported that dietary nitrate lowered ROS by 25% [@darvish2024]. Furthermore, beetroot extract completely cured hepatic failure in 100% of Wistar rats [@poncedvila2026].",
+      "| Group | MDA |\n| --- | ---: |\n| Control | 2.37 |",
+    ].join("\n\n");
+
+    const parsed = splitProseIntoBlocksAndSentences(sampleProse);
+    expect(parsed.sentences).toHaveLength(2);
+
+    // Paraphrased claim text without [@poncedvila2026] and without "Furthermore,"
+    const stripped = removeUnsupportedSentencesFromProse(sampleProse, [
+      {
+        text: "Beetroot extract cured hepatic failure in 100% of rats.",
+        citeKey: "poncedvila2026",
+      },
+    ]);
+    expect(stripped.removedCount).toBe(1);
+    expect(stripped.remainingUnsupportedCount).toBe(0);
+    expect(stripped.prose).toContain("### 2.1.1 Antioxidant evidence");
+    expect(stripped.prose).toContain(
+      "Smith et al. reported that dietary nitrate lowered ROS by 25% [@darvish2024]."
+    );
+    expect(stripped.prose).toContain("| Control | 2.37 |");
+    expect(stripped.prose).not.toContain("hepatic failure");
+    expect(stripped.prose).not.toContain("@poncedvila2026");
+
+    // End-to-end through draftAndVerifySection after final rewrite still returns unsupported claim
+    const passages = [
+      {
+        passageId: "psg_r1",
+        sourceId: "src_r1",
+        citationId: "cit_r1",
+        citeKey: "darvish2024",
+        sourceTitle: "Nitrate Vascular Study",
+        year: 2024,
+        location: "abstract",
+        text: "Dietary nitrate lowered reactive oxygen species bioactivity by 25%.",
+        score: 0.9,
+      },
+      {
+        passageId: "psg_r2",
+        sourceId: "src_r2",
+        citationId: "cit_r2",
+        citeKey: "poncedvila2026",
+        sourceTitle: "Beetroot Meta-Analysis",
+        year: 2026,
+        location: "results",
+        text: "Beetroot juice supplementation reduced oxidative stress markers across seven clinical trials.",
+        score: 0.95,
+      },
+    ];
+
+    const res = await draftAndVerifySection(
+      {
+        workflowId: "wf_strip_1",
+        projectId: "prj_w",
+        topic: "Beetroot oxidative stress",
+        chapterTitle: "Literature Review",
+        sectionHeading: "Mechanisms",
+        wordBudget: 200,
+        spelling: "uk",
+        priorSummaryText: "",
+        glossaryText: "",
+        passages,
+        spendCapUsd: 1,
+      },
+      {
+        db,
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: "acct_1",
+          CLOUDFLARE_AI_GATEWAY_ID: "gw_1",
+          ANTHROPIC_API_KEY: "sk-ant-test",
+          APP_ENV: "dev",
+        },
+        fetchFn: async (_url, init) => {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { system?: string };
+          if ((body.system ?? "").includes("fact-checker")) {
+            return Response.json({
+              id: "msg_v_strip",
+              model: "claude-sonnet-4-5",
+              stop_reason: "end_turn",
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    results: [
+                      { index: 0, verdict: "supported", notes: "Matches passage" },
+                      {
+                        index: 1,
+                        verdict: "unsupported",
+                        notes: "Fabricated 100% cure claim not in passage.",
+                      },
+                    ],
+                  }),
+                },
+              ],
+              usage: { input_tokens: 70, output_tokens: 40 },
+            });
+          }
+          return Response.json({
+            id: "msg_d_strip",
+            model: "claude-sonnet-4-5",
+            stop_reason: "end_turn",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  prose:
+                    "Dietary nitrate lowered reactive oxygen species by 25% [@darvish2024]. Furthermore, beetroot extract completely cured hepatic failure in 100% of Wistar rats [@poncedvila2026].",
+                  claims: [
+                    {
+                      text: "Dietary nitrate lowered ROS by 25%.",
+                      citeKey: "darvish2024",
+                      passageId: "psg_r1",
+                    },
+                    {
+                      text: "Beetroot cured hepatic failure in 100% of rats.",
+                      citeKey: "poncedvila2026",
+                      passageId: "psg_r2",
+                    },
+                  ],
+                }),
+              },
+            ],
+            usage: { input_tokens: 90, output_tokens: 70 },
+          });
+        },
+        nowFn: () => now.getTime(),
+      }
+    );
+
+    expect(res.prose).toContain(
+      "Dietary nitrate lowered reactive oxygen species by 25% [@darvish2024]."
+    );
+    expect(res.prose).not.toContain("hepatic failure");
+    expect(res.prose).not.toContain("@poncedvila2026");
+    expect(res.claims).toHaveLength(1);
+    expect(res.claims[0]?.citeKey).toBe("darvish2024");
   });
 });

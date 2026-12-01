@@ -7,7 +7,14 @@ import {
 } from "@/config/pricing";
 import { createDb, type AppDb } from "@/db/client";
 import { createWizardDraftProject } from "@/db/queries/wizard";
-import { chapters, creditReservations, projectDatasets, sections, users } from "@/db/schema";
+import {
+  chapters,
+  creditReservations,
+  projectDatasets,
+  questions,
+  sections,
+  users,
+} from "@/db/schema";
 import {
   handleSignIn,
   handleSignUp,
@@ -20,6 +27,7 @@ import {
   handleApproveChapter,
   handleRequestChapterChanges,
   handleSaveChapterInstructions,
+  handleStartAssignment,
   handleStartChapter,
   handleUploadProjectDataset,
 } from "@/lib/writing/http-handlers";
@@ -582,5 +590,156 @@ describe("Phase 7 — Chapter & CSV Dataset HTTP API (NN-8 gating, idempotency &
     await db.update(chapters).set({ status: "ready" }).where(eq(chapters.id, ch1.id));
     const startedRes = await makePut(ch1.id, { instructions: "Too late" });
     expect(startedRes.status).toBe(409);
+  });
+
+  it("prevents concurrent double-click races from double-charging or launching duplicate workflows on start, revise, and assignment", async () => {
+    const alice = await signUpCookie("Alice Race", "alice.race@uni.edu", "quiet river cedar lamp");
+    await db.update(users).set({ creditsBalance: 500 }).where(eq(users.id, alice.userId));
+
+    const draft = await createWizardDraftProject(db, alice.userId, "project", now);
+    const projectId = draft.project.id;
+    const ch1 = draft.chapters.find((c) => c.number === 1)!;
+
+    const launched: Array<{ id?: string; params: Record<string, unknown> }> = [];
+    const launcher = {
+      async create(opts: { id?: string; params: Record<string, unknown> }) {
+        launched.push(opts);
+        return { id: opts.id ?? `wf_${launched.length}` };
+      },
+    };
+    const deps = { ...authDeps, workflowLauncher: launcher };
+
+    // 1. Concurrent double-click on handleStartChapter
+    const makeStartReq = () =>
+      new Request(`https://collate.app/api/projects/${projectId}/chapters/${ch1.id}/start`, {
+        method: "POST",
+        headers: { origin: "https://collate.app", cookie: alice.cookie },
+      });
+
+    const [startA, startB] = await Promise.all([
+      handleStartChapter(makeStartReq(), projectId, ch1.id, deps),
+      handleStartChapter(makeStartReq(), projectId, ch1.id, deps),
+    ]);
+    expect(startA.status).toBe(202);
+    expect(startB.status).toBe(202);
+    const startBodies = (await Promise.all([startA.json(), startB.json()])) as Array<{
+      ok: boolean;
+      alreadyRunning?: boolean;
+      runId?: string;
+    }>;
+    expect(startBodies.filter((b) => b.alreadyRunning === false)).toHaveLength(1);
+    expect(startBodies.filter((b) => b.alreadyRunning === true)).toHaveLength(1);
+    expect(launched).toHaveLength(1);
+    expect(launched[0]?.id).toBe(launched[0]?.params.runId);
+
+    const startResRows = await db
+      .select()
+      .from(creditReservations)
+      .where(eq(creditReservations.chapterId, ch1.id));
+    expect(startResRows).toHaveLength(1);
+    const expectedStartCost = estimateChapterCredits(ch1.pageBudget);
+    const [afterStartUser] = await db.select().from(users).where(eq(users.id, alice.userId));
+    expect(afterStartUser?.creditsBalance).toBe(500 - expectedStartCost);
+
+    // 2. Concurrent double-click on handleRequestChapterChanges
+    await db.update(chapters).set({ status: "ready" }).where(eq(chapters.id, ch1.id));
+    const makeReviseReq = () =>
+      new Request(`https://collate.app/api/projects/${projectId}/chapters/${ch1.id}/revise`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://collate.app",
+          cookie: alice.cookie,
+        },
+        body: JSON.stringify({ instructions: "Clarify the problem statement and tighten flow." }),
+      });
+
+    const [revA, revB] = await Promise.all([
+      handleRequestChapterChanges(makeReviseReq(), projectId, ch1.id, deps),
+      handleRequestChapterChanges(makeReviseReq(), projectId, ch1.id, deps),
+    ]);
+    expect([revA.status, revB.status].sort()).toEqual([202, 409]);
+    expect(launched).toHaveLength(2);
+    expect(launched[1]?.id).toBe(launched[1]?.params.runId);
+
+    const afterRevResRows = await db
+      .select()
+      .from(creditReservations)
+      .where(eq(creditReservations.chapterId, ch1.id));
+    expect(afterRevResRows).toHaveLength(2);
+
+    // 3. Insufficient credits rolls chapter status back cleanly so a later retry succeeds
+    await db.update(chapters).set({ status: "ready" }).where(eq(chapters.id, ch1.id));
+    await db.update(users).set({ creditsBalance: 0 }).where(eq(users.id, alice.userId));
+    const lowCreditRev = await handleRequestChapterChanges(
+      makeReviseReq(),
+      projectId,
+      ch1.id,
+      deps
+    );
+    expect(lowCreditRev.status).toBe(402);
+    const [rolledBackCh] = await db.select().from(chapters).where(eq(chapters.id, ch1.id));
+    expect(rolledBackCh?.status).toBe("ready");
+
+    // 4. Concurrent double-click on handleStartAssignment (initial creation + existing chapter restart)
+    await db.update(users).set({ creditsBalance: 500 }).where(eq(users.id, alice.userId));
+    const asgnDraft = await createWizardDraftProject(db, alice.userId, "assignment", now);
+    await db.insert(questions).values({
+      id: "q_race_1",
+      projectId: asgnDraft.project.id,
+      text: "Evaluate the impact of microgrid storage on rural clinics.",
+      orderIndex: 1,
+      createdAt: now,
+    });
+    const makeAsgnReq = () =>
+      new Request(`https://collate.app/api/projects/${asgnDraft.project.id}/assignment/start`, {
+        method: "POST",
+        headers: { origin: "https://collate.app", cookie: alice.cookie },
+      });
+
+    const [asgnA, asgnB] = await Promise.all([
+      handleStartAssignment(makeAsgnReq(), asgnDraft.project.id, deps),
+      handleStartAssignment(makeAsgnReq(), asgnDraft.project.id, deps),
+    ]);
+    expect(asgnA.status).toBe(202);
+    expect(asgnB.status).toBe(202);
+    const asgnBodies = (await Promise.all([asgnA.json(), asgnB.json()])) as Array<{
+      alreadyRunning?: boolean;
+    }>;
+    expect(asgnBodies.filter((b) => b.alreadyRunning === false)).toHaveLength(1);
+    expect(asgnBodies.filter((b) => b.alreadyRunning === true)).toHaveLength(1);
+    expect(launched).toHaveLength(3);
+    expect(launched[2]?.id).toBe(launched[2]?.params.runId);
+
+    const asgnResRows = await db
+      .select()
+      .from(creditReservations)
+      .where(eq(creditReservations.projectId, asgnDraft.project.id));
+    expect(asgnResRows).toHaveLength(1);
+
+    // 5. Concurrent double-click on handleStartAssignment when Chapter 1 already exists (needs_attention retry)
+    await db
+      .update(chapters)
+      .set({ status: "needs_attention" })
+      .where(eq(chapters.projectId, asgnDraft.project.id));
+    const [retryAsgnA, retryAsgnB] = await Promise.all([
+      handleStartAssignment(makeAsgnReq(), asgnDraft.project.id, deps),
+      handleStartAssignment(makeAsgnReq(), asgnDraft.project.id, deps),
+    ]);
+    expect(retryAsgnA.status).toBe(202);
+    expect(retryAsgnB.status).toBe(202);
+    const retryBodies = (await Promise.all([retryAsgnA.json(), retryAsgnB.json()])) as Array<{
+      alreadyRunning?: boolean;
+    }>;
+    expect(retryBodies.filter((b) => b.alreadyRunning === false)).toHaveLength(1);
+    expect(retryBodies.filter((b) => b.alreadyRunning === true)).toHaveLength(1);
+    expect(launched).toHaveLength(4);
+    expect(launched[3]?.id).toBe(launched[3]?.params.runId);
+
+    const afterRetryAsgnRes = await db
+      .select()
+      .from(creditReservations)
+      .where(eq(creditReservations.projectId, asgnDraft.project.id));
+    expect(afterRetryAsgnRes).toHaveLength(2);
   });
 });
