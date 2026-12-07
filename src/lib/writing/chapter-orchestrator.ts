@@ -876,6 +876,10 @@ export async function runWriteChapterOrchestration(
                 .innerJoin(citations, eq(claims.citationId, citations.id))
                 .where(eq(citations.projectId, context.projectId));
         const alreadyCitedSourceIds = new Set(citedRows.map((r) => r.sourceId));
+        const alreadyCitedCounts = new Map<string, number>();
+        for (const r of citedRows) {
+          alreadyCitedCounts.set(r.sourceId, (alreadyCitedCounts.get(r.sourceId) ?? 0) + 1);
+        }
 
         const earlierChapterDrafts = await deps.db
           .select({ draftText: sectionDrafts.draftText })
@@ -915,6 +919,7 @@ export async function runWriteChapterOrchestration(
                 queryText: `${context.topic} ${context.chapterTitle} ${sec.heading}`,
                 topK: topPassagesForSection,
                 alreadyCitedSourceIds,
+                alreadyCitedCounts,
                 sourceTypeFilter:
                   context.resultsMode === "public_dataset"
                     ? ["dataset", "institutional"]

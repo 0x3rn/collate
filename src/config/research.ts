@@ -61,6 +61,33 @@ export const TRUSTED_INSTITUTIONAL_DOMAINS = [
   "arxiv.org",
 ] as const;
 
+/**
+ * Open user-uploaded document aggregators that happen to share `.edu` or scholarly TLDs
+ * (e.g. `academia.edu`) and must NEVER receive trusted university/institutional scoring.
+ */
+export const WEB_AGGREGATOR_DOMAINS = [
+  "academia.edu",
+  "researchgate.net",
+  "scribd.com",
+  "slideshare.net",
+  "issuu.com",
+] as const;
+
+export function hostMatchesDomainList(host: string, list: readonly string[]): boolean {
+  const clean = host.trim().toLowerCase();
+  if (!clean) return false;
+  return list.some((entry) =>
+    entry.startsWith(".") ? clean.endsWith(entry) : clean === entry || clean.endsWith(`.${entry}`)
+  );
+}
+
+export function isTrustedInstitutionalHost(host: string): boolean {
+  if (hostMatchesDomainList(host, WEB_AGGREGATOR_DOMAINS)) {
+    return false;
+  }
+  return hostMatchesDomainList(host, TRUSTED_INSTITUTIONAL_DOMAINS);
+}
+
 export const LOW_CREDIBILITY_DOMAINS = [
   "pinterest.com",
   "quora.com",

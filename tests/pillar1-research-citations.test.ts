@@ -3,7 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import { createDb } from "@/db/client";
 import { createProjectForUser } from "@/db/queries/projects";
 import { citations, projects, researchRuns, sourcePassages, sources, users } from "@/db/schema";
-import { buildCslItemFromSource, parseAuthorToCsl } from "@/lib/citations/csl";
+import {
+  buildCslItemFromSource,
+  generateUniqueCiteKey,
+  parseAuthorToCsl,
+} from "@/lib/citations/csl";
 import { renderDraftWithCitations } from "@/lib/citations/formatter";
 import {
   cleanSourceTitle,
@@ -13,7 +17,7 @@ import {
 import type { R2WritableBucket } from "@/lib/pdf/render-pdf";
 import { arxivConnector, europePmcConnector } from "@/lib/research/connectors/scholarly";
 import type { SourceConnector } from "@/lib/research/connectors/types";
-import { tavilyConnector } from "@/lib/research/connectors/web";
+import { extractYearFromStructuredUrl, tavilyConnector } from "@/lib/research/connectors/web";
 import { buildDeterministicQuerySupplement } from "@/lib/research/query-planner";
 import { scoreAndRankSources } from "@/lib/research/scoring";
 import { runResearchSweepOrchestration } from "@/lib/research/sweep-orchestrator";
@@ -579,5 +583,247 @@ describe("Pillar 1 — Citation parsing, title cleaning, connectors, and retriev
     );
     expect(rendered.renderedText).not.toContain(")(");
     expect(rendered.bibliography).toHaveLength(3);
+  });
+
+  it("rejects raw-URL web titles, demotes academia.edu out of .edu institutional scoring, extracts structured URL years, and skips citeKey stopwords", async () => {
+    expect(
+      extractYearFromStructuredUrl(
+        "https://www.elibrary.imf.org/view/journals/018/2023/020/article-A001-en.xml"
+      )
+    ).toBe(2023);
+    expect(
+      extractYearFromStructuredUrl(
+        "https://arcnjournals.com/wp-content/uploads/2025/10/6472-208-9-12-1.pdf"
+      )
+    ).toBe(2025);
+    expect(
+      extractYearFromStructuredUrl(
+        "https://www.academia.edu/44419707/LEGAL_AND_REGULATORY_FRAMEWORK"
+      )
+    ).toBeNull();
+
+    const fetchFn = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                url: "https://femsbukjournals.org.ng/bbr/article/mobile-banking-nigeria",
+                title: "https://femsbukjournals.org.ng/bbr/article/mobile-banking-nigeria",
+                content: "Raw URL title should be discarded",
+              },
+              {
+                url: "https://www.academia.edu/44419707/LEGAL_AND_REGULATORY_FRAMEWORK",
+                title: "Legal and Regulatory Framework for Fintech in Nigeria",
+                content: "Undated authorless Academia.edu scrape",
+              },
+              {
+                url: "https://www.elibrary.imf.org/view/journals/018/2023/020/article-A001-en.xml",
+                title: "Nigeria—Fostering Financial Inclusion through Digital Financial Services",
+                content: "IMF staff report on Nigerian digital finance",
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+    );
+
+    const results = await tavilyConnector.search("digital payment financial inclusion Nigeria", {
+      maxResults: 5,
+      timeoutMs: 3000,
+      env: { TAVILY_API_KEY: "test-key" },
+      fetchFn,
+      now: new Date("2026-01-01T00:00:00Z"),
+    });
+
+    // Raw-URL title rejected completely
+    expect(results).toHaveLength(2);
+    // Academia.edu must stay "web" (never "institutional" via .edu suffix)
+    const academia = results.find((r) => r.url.includes("academia.edu"))!;
+    expect(academia.sourceType).toBe("web");
+    expect(academia.year).toBeNull();
+    // IMF report keeps "institutional", infers publisher, and recovers year 2023 from URL path
+    const imf = results.find((r) => r.url.includes("imf.org"))!;
+    expect(imf.sourceType).toBe("institutional");
+    expect(imf.publisher).toBe("International Monetary Fund");
+    expect(imf.year).toBe(2023);
+
+    // Cite keys never use leading stopwords like "are" or "the"
+    const used = new Set<string>();
+    const key1 = generateUniqueCiteKey(
+      { authors: [], title: "Are we there yet? Evolution of fintech regulation", year: null },
+      used
+    );
+    const key2 = generateUniqueCiteKey(
+      { authors: [], title: "The Role of Digital Payment Solutions in Nigeria", year: 2025 },
+      used
+    );
+    expect(key1).not.toBe("arend");
+    expect(key1).toBe("therend");
+    expect(key2).not.toBe("the2025");
+    expect(key2).toBe("role2025");
+  });
+
+  it("excludes undated (n.d.) and authorless web scrapes during retrieval when dated scholarly sources exist and rotates over-cited sources", async () => {
+    const d1Ctx = createInMemoryD1();
+    d1Ctx.applyMigrations();
+    const db = createDb(d1Ctx.d1);
+    const now = new Date("2026-01-01T00:00:00Z");
+
+    await db.insert(users).values({
+      id: "usr_ret_gate",
+      email: "ret@test.edu",
+      emailVerified: true,
+      name: "Retriever",
+      creditsBalance: 10,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await createProjectForUser(db, {
+      id: "prj_ret_gate",
+      userId: "usr_ret_gate",
+      type: "project",
+      title: "Digital payments and financial inclusion in Nigeria",
+      now,
+    });
+
+    const sourceRows = [
+      // 4 clean dated peer-reviewed scholarly sources
+      {
+        id: "src_d1",
+        citeKey: "krishna2025",
+        title: "Impact of Digital Payment Systems on Financial Inclusion",
+        authorsJson: JSON.stringify(["Remya Krishna"]),
+        year: 2025,
+        sourceType: "peer_reviewed" as const,
+        credibilityScore: 92,
+        relevanceScore: 100,
+        text: "Digital payment adoption in Nigeria increased financial inclusion, savings rates, and formal credit access.",
+      },
+      {
+        id: "src_d2",
+        citeKey: "chukwu2025",
+        title: "Financial Inclusion in Nigeria via Mobile Banking",
+        authorsJson: JSON.stringify(["Nnenna Chukwu"]),
+        year: 2025,
+        sourceType: "peer_reviewed" as const,
+        credibilityScore: 88,
+        relevanceScore: 85,
+        text: "Mobile banking and digital payment channels expanded financial inclusion across Lagos and Enugu in Nigeria.",
+      },
+      {
+        id: "src_d3",
+        citeKey: "ibrahim2026",
+        title: "E-Payment Application Systems in Rural Nigeria",
+        authorsJson: JSON.stringify(["Abubakar Ibrahim"]),
+        year: 2026,
+        sourceType: "peer_reviewed" as const,
+        credibilityScore: 88,
+        relevanceScore: 85,
+        text: "POS and ATM digital payment volumes significantly boosted financial inclusion and rural economic activity in Nigeria.",
+      },
+      {
+        id: "src_d4",
+        citeKey: "abuh2026",
+        title: "Mobile Money Platforms and Financial Inclusion in Nigeria",
+        authorsJson: JSON.stringify(["James Abuh"]),
+        year: 2026,
+        sourceType: "peer_reviewed" as const,
+        credibilityScore: 88,
+        relevanceScore: 80,
+        text: "Digital payment mobile wallets and POS agents lowered onboarding barriers to financial inclusion in Nigeria.",
+      },
+      // 2 undated authorless web scrapes that have maximum keyword overlap (should be excluded!)
+      {
+        id: "src_nd1",
+        citeKey: "arend",
+        title: "Are we there yet? Fintech regulation in Nigeria",
+        authorsJson: "[]",
+        year: null,
+        sourceType: "web" as const,
+        credibilityScore: 25,
+        relevanceScore: 100,
+        text: "Digital payment adoption financial inclusion Nigeria POS ATM mobile banking credit savings barriers.",
+      },
+      {
+        id: "src_nd2",
+        citeKey: "httpsfemsbukjournd",
+        title: "https://femsbukjournals.org.ng/bbr/article/mobile-banking-nigeria",
+        authorsJson: "[]",
+        year: null,
+        sourceType: "web" as const,
+        credibilityScore: 25,
+        relevanceScore: 100,
+        text: "Digital payment adoption financial inclusion Nigeria POS ATM mobile banking credit savings barriers.",
+      },
+    ];
+
+    for (const s of sourceRows) {
+      await db.insert(sources).values({
+        id: s.id,
+        projectId: "prj_ret_gate",
+        url: `https://example.org/${s.id}`,
+        canonicalUrl: `https://example.org/${s.id}`,
+        title: s.title,
+        normalizedTitle: s.title.toLowerCase(),
+        authorsJson: s.authorsJson,
+        year: s.year,
+        sourceType: s.sourceType,
+        connectorName: s.sourceType === "web" ? "tavily" : "crossref",
+        credibilityScore: s.credibilityScore,
+        relevanceScore: s.relevanceScore,
+        accessStatus: "full_text",
+        fetchStatus: "fetched",
+        retrievedAt: now,
+        createdAt: now,
+      });
+      await db.insert(sourcePassages).values({
+        id: `psg_${s.id}`,
+        sourceId: s.id,
+        projectId: "prj_ret_gate",
+        passageIndex: 0,
+        text: s.text,
+        location: "results",
+        tokenCount: 25,
+        createdAt: now,
+      });
+      await db.insert(citations).values({
+        id: `cit_${s.id}`,
+        projectId: "prj_ret_gate",
+        sourceId: s.id,
+        citeKey: s.citeKey,
+        cslJson: JSON.stringify({
+          id: s.citeKey,
+          type: s.sourceType === "web" ? "webpage" : "article-journal",
+          title: s.title,
+        }),
+        verificationStatus: "verified",
+        createdAt: now,
+      });
+    }
+
+    // 1. Undated & raw-URL web scrapes MUST NOT be returned when 4 dated scholarly sources match
+    const freshPassages = await retrieveEvidencePassages(db, {
+      projectId: "prj_ret_gate",
+      queryText: "digital payment financial inclusion Nigeria POS ATM mobile banking",
+      topK: 4,
+    });
+    expect(freshPassages).toHaveLength(4);
+    expect(freshPassages.every((p) => p.year !== null)).toBe(true);
+    expect(freshPassages.map((p) => p.citeKey)).not.toContain("arend");
+    expect(freshPassages.map((p) => p.citeKey)).not.toContain("httpsfemsbukjournd");
+
+    // 2. Progressive repeat penalty demotes an over-cited paper (src_d1 cited 4x) below fresh papers
+    const rotatedPassages = await retrieveEvidencePassages(db, {
+      projectId: "prj_ret_gate",
+      queryText: "digital payment financial inclusion Nigeria POS ATM mobile banking",
+      topK: 3,
+      alreadyCitedCounts: new Map([["src_d1", 4]]),
+    });
+    expect(rotatedPassages).toHaveLength(3);
+    expect(rotatedPassages[0]?.citeKey).not.toBe("krishna2025");
+    expect(rotatedPassages.map((p) => p.citeKey)).not.toContain("krishna2025");
+
+    d1Ctx.close();
   });
 });

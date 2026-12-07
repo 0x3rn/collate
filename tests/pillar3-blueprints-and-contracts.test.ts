@@ -551,4 +551,55 @@ describe("Pillar 3 — Discipline blueprints, chapter contracts, abbreviation co
     expect(ch2?.sections.map((s) => s.heading)).not.toContain("Conceptual overview");
     d1Ctx.close();
   });
+
+  it("enforces standard symmetric H0/H1 hypothesis contracts and balanced Introduction section budgets", () => {
+    const hypContract = buildChapterRoleContract({
+      chapterType: "introduction",
+      chapterNumber: 1,
+      chapterTitle: "Introduction",
+      sectionHeading: "Research Questions and Hypotheses",
+      sectionOrderIndex: 4,
+      topic: "The impact of digital payment on financial inclusion in Nigeria",
+      field: "Finance",
+      isExperimental: true,
+    }).join("\n");
+
+    expect(hypContract).toContain("STANDARD ACADEMIC RESEARCH HYPOTHESES");
+    expect(hypContract).toContain("H₀");
+    expect(hypContract).toContain("H₁");
+    expect(hypContract).toContain("NEVER use confusing double-digit labels like 'H01 / H11'");
+    expect(hypContract).toContain("CHAPTER 1 ANTI-REPETITION");
+
+    const objContract = buildChapterRoleContract({
+      chapterType: "introduction",
+      chapterNumber: 1,
+      chapterTitle: "Introduction",
+      sectionHeading: "Objectives of the Study",
+      sectionOrderIndex: 3,
+      topic: "The impact of digital payment on financial inclusion in Nigeria",
+      field: "Finance",
+      isExperimental: true,
+    }).join("\n");
+    expect(objContract).toContain("AIM AND OBJECTIVES");
+    expect(objContract).toContain("do NOT write an explanatory literature-review paragraph");
+
+    // Introduction section budget weights give Background & Problem deeper budgets than Hypotheses/Objectives
+    const introSections = distributeWordsAcrossSections(
+      [
+        "Background to the Study",
+        "Statement of the Problem",
+        "Objectives of the Study",
+        "Research Questions and Hypotheses",
+        "Significance of the Study",
+        "Scope and Limitations of the Study",
+        "Definition of Key Terms",
+      ],
+      4200,
+      { chapterType: "introduction" }
+    );
+    expect(introSections.reduce((sum, s) => sum + s.wordBudget, 0)).toBe(4200);
+    const bgBudget = introSections[0]!.wordBudget;
+    const hypBudget = introSections[3]!.wordBudget;
+    expect(bgBudget).toBeGreaterThan(hypBudget * 1.8);
+  });
 });

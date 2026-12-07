@@ -204,6 +204,47 @@ export function buildCslItemFromSource(input: VerifiedSourceMetadataInput): CslI
   return CslItemSchema.parse(raw);
 }
 
+const CITEKEY_TITLE_STOPWORDS = new Set([
+  "the",
+  "a",
+  "an",
+  "are",
+  "is",
+  "was",
+  "were",
+  "on",
+  "of",
+  "in",
+  "to",
+  "for",
+  "from",
+  "with",
+  "by",
+  "at",
+  "as",
+  "how",
+  "why",
+  "what",
+  "when",
+  "where",
+  "who",
+  "http",
+  "https",
+  "www",
+]);
+
+function pickTitleSlugWord(rawTitle: string): string {
+  const cleaned = cleanSourceTitle(rawTitle);
+  const words = cleaned
+    .replace(/[^a-zA-Z0-9\s]+/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  const meaningful = words.find(
+    (w) => w.length >= 3 && /[a-zA-Z]/.test(w) && !CITEKEY_TITLE_STOPWORDS.has(w.toLowerCase())
+  );
+  return meaningful ?? words[0] ?? "source";
+}
+
 export function generateUniqueCiteKey(
   source: { authors: string[]; publisher?: string | null; title: string; year?: number | null },
   usedKeys: Set<string>
@@ -214,9 +255,9 @@ export function generateUniqueCiteKey(
     const label = "family" in first ? first.family : (first.literal.split(/\s+/)[0] ?? "source");
     baseSlug = label;
   } else if (source.publisher?.trim()) {
-    baseSlug = source.publisher.trim().split(/\s+/)[0] ?? "source";
+    baseSlug = pickTitleSlugWord(source.publisher.trim());
   } else {
-    baseSlug = cleanSourceTitle(source.title).split(/\s+/)[0] ?? "source";
+    baseSlug = pickTitleSlugWord(source.title);
   }
 
   const cleanSlug =

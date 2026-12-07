@@ -719,23 +719,67 @@ export function buildChapterRoleContract(params: {
 
   const inferredRole: string =
     params.chapterType ??
-    (/\b(literature\s+review|theoretical\s+framework|conceptual\s+framework)\b/i.test(
-      params.chapterTitle
-    )
-      ? "literature_review"
-      : /\b(methodolog|materials?\s+and\s+methods?)\b/i.test(params.chapterTitle)
-        ? "methodology"
-        : /\b(results?|findings?|data\s+presentation)\b/i.test(params.chapterTitle)
-          ? "results"
-          : /\bdiscussion\b/i.test(params.chapterTitle)
-            ? "discussion"
-            : /\b(conclusion|summary|recommend)\b/i.test(params.chapterTitle)
-              ? "conclusion"
-              : "general");
+    (/\bintroduction\b/i.test(params.chapterTitle)
+      ? "introduction"
+      : /\b(literature\s+review|theoretical\s+framework|conceptual\s+framework)\b/i.test(
+            params.chapterTitle
+          )
+        ? "literature_review"
+        : /\b(methodolog|materials?\s+and\s+methods?)\b/i.test(params.chapterTitle)
+          ? "methodology"
+          : /\b(results?|findings?|data\s+presentation)\b/i.test(params.chapterTitle)
+            ? "results"
+            : /\bdiscussion\b/i.test(params.chapterTitle)
+              ? "discussion"
+              : /\b(conclusion|summary|recommend)\b/i.test(params.chapterTitle)
+                ? "conclusion"
+                : "general");
 
   const lines: string[] = [];
 
-  if (inferredRole === "literature_review" || inferredRole === "theoretical_framework") {
+  if (inferredRole === "introduction") {
+    const heading = params.sectionHeading;
+    const hasHypotheses = /\bhypothes[ei]s\b/i.test(heading);
+    const hasQuestions = /\bresearch\s+questions?\b/i.test(heading);
+    const hasObjectives = /\b(aim|objectives?)\b/i.test(heading);
+    const hasDefinitions = /\bdefinition\s+of\s+(?:key\s+|operational\s+)?terms\b/i.test(heading);
+    const isBackground = /\bbackground\b/i.test(heading);
+
+    if (hasHypotheses) {
+      lines.push(
+        "INTRODUCTION SUBSECTION ROLE (STANDARD ACADEMIC RESEARCH HYPOTHESES): Present formal, directly testable hypotheses concisely and cleanly without stuffing mini literature-review paragraphs or citation walls between hypotheses (leave literature synthesis for Chapter 2)."
+      );
+      lines.push(
+        "HYPOTHESIS FORMATTING & SYMMETRY: State each hypothesis cleanly as a numbered pair with exact mirror wording — write '**Hypothesis 1**' followed on separate lines by '**H₀:** ...' (null hypothesis) and '**H₁:** ...' (alternative hypothesis), then '**Hypothesis 2**' ('**H₀:** ...' / '**H₁:** ...'), and so on. NEVER use confusing double-digit labels like 'H01 / H11', 'H02 / H12', 'H03 / H13', or bullet-list clutter. Every H₀ and H₁ pair MUST test the exact same variables and population in direct logical negation and assertion without switching terminology."
+      );
+      if (hasQuestions) {
+        lines.push(
+          "COMBINED QUESTIONS & HYPOTHESES LAYOUT: Open with 1–2 concise sentences, present '### Research Questions' as a clean numbered list (1., 2., 3., ...), then present '### Research Hypotheses' with matching numbered Hypothesis 1 (H₀ / H₁) pairs aligned 1:1 with the questions—no explanatory essay paragraphs wedged between questions or hypotheses."
+        );
+      }
+      lines.push(
+        "CITATION RESTRAINT: Do NOT force external citations into formal hypothesis statements or research questions (return an empty claims array when no external empirical claims are made)."
+      );
+    } else if (hasQuestions) {
+      lines.push(
+        "INTRODUCTION SUBSECTION ROLE (RESEARCH QUESTIONS): Open with 1–2 concise sentences, then present a crisp numbered list (1., 2., 3., ...) of directly answerable research questions aligned 1:1 with the study objectives. Do NOT insert literature-review paragraphs between questions or force unrelated citations into research questions."
+      );
+    } else if (hasObjectives) {
+      lines.push(
+        "INTRODUCTION SUBSECTION ROLE (AIM AND OBJECTIVES): State the overarching aim in 1–2 clear sentences, followed by a clean numbered list (1., 2., 3., ...) of 4 to 5 specific, measurable objectives beginning with concrete research verbs ('To examine...', 'To evaluate...', 'To determine...', 'To assess...', 'To identify...'). Keep any closing note brief (1–2 sentences)—do NOT write an explanatory literature-review paragraph for each objective."
+      );
+    } else if (hasDefinitions) {
+      lines.push(
+        "INTRODUCTION SUBSECTION ROLE (DEFINITION OF KEY TERMS): Provide crisp operational definitions (2–4 focused sentences per term) clarifying how each key term is defined and measured within this study, rather than turning definitions into repetitive summaries of foreign case studies."
+      );
+    }
+
+    if (!isBackground && (params.sectionOrderIndex ?? 1) > 1) {
+      lines.push(
+        "CHAPTER 1 ANTI-REPETITION: Do NOT re-quote specific percentages, sample sizes, or single-study statistics already presented in Background to the Study or earlier Chapter 1 subsections. Keep this subsection focused strictly on its own distinct academic role and draw fresh sources only where genuinely needed."
+      );
+    }
+  } else if (inferredRole === "literature_review" || inferredRole === "theoretical_framework") {
     lines.push(
       "CHAPTER ROLE CONTRACT (LITERATURE REVIEW — STEP-BY-STEP THEMATIC DEPTH): Teach the specific subject matter of this section clearly and systematically from the verified literature (defining key properties, biological/physical/theoretical mechanisms, evidence, and debates). Synthesise scholars analytically around themes rather than writing disconnected one-study-per-paragraph summaries."
     );

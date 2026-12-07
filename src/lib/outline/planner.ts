@@ -196,6 +196,42 @@ export function distributeWordsAcrossSections(
   if (headings.length === 0) return [];
   const safeTotal = Math.max(headings.length * 50, totalWords);
 
+  // For Introduction chapters with 4+ subsections, weight substantive prose sections (Background,
+  // Statement of the Problem) higher and keep formal structural lists (Objectives, Research
+  // Questions, Hypotheses, Structure of the Work) concise so models never pad hypotheses with essays.
+  if (options.chapterType === "introduction" && headings.length >= 4) {
+    const weights = headings.map((h, idx) => {
+      if (idx === 0 || /\bbackground\b/i.test(h)) return 1.45;
+      if (/\bproblem\b/i.test(h)) return 1.3;
+      if (
+        /\b(aim|objectives?|research\s+questions?|hypothes[ei]s|structure\s+of\s+the\s+work|organi[sz]ation\s+of)\b/i.test(
+          h
+        )
+      ) {
+        return 0.6;
+      }
+      return 0.9;
+    });
+    const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
+    let remaining = safeTotal;
+    return headings.map((heading, idx) => {
+      const isLast = idx === headings.length - 1;
+      const minLeft = (headings.length - 1 - idx) * 150;
+      const computed = isLast
+        ? Math.max(150, remaining)
+        : Math.min(
+            Math.max(150, Math.round((weights[idx]! / weightSum) * safeTotal)),
+            Math.max(150, remaining - minLeft)
+          );
+      remaining -= computed;
+      return {
+        orderIndex: idx + 1,
+        heading: heading.trim(),
+        wordBudget: computed,
+      };
+    });
+  }
+
   // For multi-section Results chapters that start with a brief Overview subsection,
   // allocate a lighter budget to the overview so the parameter-findings subsection carries
   // the tables and numerical breakdown without forcing repetition across subsections.

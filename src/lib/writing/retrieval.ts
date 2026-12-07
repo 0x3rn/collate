@@ -39,6 +39,18 @@ function tokenizeQuery(text: string): Set<string> {
   );
 }
 
+function parseAuthorsList(authorsJson: string | null | undefined): string[] {
+  if (!authorsJson) return [];
+  try {
+    const parsed = JSON.parse(authorsJson) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((a): a is string => typeof a === "string" && a.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function retrieveEvidencePassages(
   db: AppDb,
   params: {
@@ -48,6 +60,7 @@ export async function retrieveEvidencePassages(
     topK?: number;
     maxPassagesPerSource?: number;
     alreadyCitedSourceIds?: Set<string>;
+    alreadyCitedCounts?: Map<string, number>;
     sourceTypeFilter?: string[];
     embedder?: EmbeddingProvider;
     vectorStore?: VectorStore;
@@ -108,8 +121,15 @@ export async function retrieveEvidencePassages(
   }
 
   const queryTokens = tokenizeQuery(params.queryText);
-  const scored: Array<RetrievedEvidencePassage & { lexicalScore: number; semanticScore: number }> =
-    [];
+  const scored: Array<
+    RetrievedEvidencePassage & {
+      lexicalScore: number;
+      semanticScore: number;
+      hasYear: boolean;
+      hasAuthor: boolean;
+      isRawUrlTitle: boolean;
+    }
+  > = [];
 
   const hasQuestionScopedPassages =
     Boolean(params.questionId) &&
@@ -139,6 +159,12 @@ export async function retrieveEvidencePassages(
       continue;
     }
 
+    const authors = parseAuthorsList(src.authorsJson);
+    const hasYear = typeof src.year === "number" && src.year >= 1900;
+    const hasAuthor =
+      authors.length > 0 || (src.sourceType !== "web" && Boolean(src.publisher?.trim()));
+    const isRawUrlTitle = /^(?:https?:\/\/|www\.)/i.test(src.title.trim());
+
     const psgTokens = tokenizeQuery(`${src.title} ${psg.text}`);
     let overlap = 0;
     for (const tok of queryTokens) {
@@ -146,16 +172,35 @@ export async function retrieveEvidencePassages(
     }
     const lexicalScore = queryTokens.size > 0 ? overlap / queryTokens.size : 0;
     const semanticScore = psg.vectorId ? (vectorScoreById.get(psg.vectorId) ?? 0) : 0;
-    const credBonus = (src.credibilityScore / 100) * 0.15;
+    const credBonus = (src.credibilityScore / 100) * 0.22;
     const topicRelBonus = (src.relevanceScore / 100) * 0.15;
-    // Gently boost relevant uncited sources so a multi-chapter paper draws from a broad bibliography
-    // instead of recycling the same 4 papers in every section.
-    const diversityBonus =
-      params.alreadyCitedSourceIds &&
-      !params.alreadyCitedSourceIds.has(src.id) &&
-      (lexicalScore > 0 || semanticScore > 0.25)
-        ? 0.08
+
+    // Progressive anti-recycling adjustment: reward uncited relevant papers and penalize sources
+    // already cited repeatedly in earlier sections so one study cannot monopolize an entire chapter.
+    const priorCiteCount = params.alreadyCitedCounts
+      ? (params.alreadyCitedCounts.get(src.id) ?? 0)
+      : params.alreadyCitedSourceIds?.has(src.id)
+        ? 1
         : 0;
+    const hasMatch = lexicalScore > 0 || semanticScore > 0.25;
+    let diversityAdjustment = 0;
+    if (
+      priorCiteCount === 0 &&
+      (params.alreadyCitedCounts || params.alreadyCitedSourceIds) &&
+      hasMatch
+    ) {
+      diversityAdjustment = 0.1;
+    } else if (priorCiteCount === 2) {
+      diversityAdjustment = -0.12;
+    } else if (priorCiteCount >= 3) {
+      diversityAdjustment = -0.24;
+    }
+
+    // Penalize undated ("n.d.") and authorless web snippets in ranking even during fallback.
+    const metadataPenalty =
+      (isRawUrlTitle ? -0.35 : 0) +
+      (!hasYear ? -0.18 : 0) +
+      (!hasAuthor && src.sourceType === "web" ? -0.15 : 0);
 
     const totalScore = Number(
       (
@@ -163,7 +208,8 @@ export async function retrieveEvidencePassages(
         lexicalScore * 0.35 +
         credBonus +
         topicRelBonus +
-        diversityBonus
+        diversityAdjustment +
+        metadataPenalty
       ).toFixed(4)
     );
 
@@ -179,15 +225,39 @@ export async function retrieveEvidencePassages(
       score: totalScore,
       lexicalScore,
       semanticScore,
+      hasYear,
+      hasAuthor,
+      isRawUrlTitle,
     });
   }
 
   // If any passage has direct lexical or semantic overlap with the section query, filter out
   // zero-overlap passages so credibility score alone can never pull unrelated papers into a section.
   const hasMatchedPassages = scored.some((p) => p.lexicalScore > 0 || p.semanticScore > 0.2);
-  const pool = hasMatchedPassages
+  let pool = hasMatchedPassages
     ? scored.filter((p) => p.lexicalScore > 0 || p.semanticScore > 0.2)
     : scored;
+
+  // Exclude raw-URL-titled scrapes whenever any real titled passage exists.
+  const nonUrlPool = pool.filter((p) => !p.isRawUrlTitle);
+  if (nonUrlPool.length > 0) {
+    pool = nonUrlPool;
+  }
+
+  // Strict dated-source quality gate: whenever the project has enough dated, authored/institutional
+  // passages matching this section, exclude undated ("n.d.") and authorless web scrapes completely
+  // so inline citations never degrade to "(Title, n.d.)" when clean scholarly records are available.
+  const cleanDatedPool = pool.filter((p) => p.hasYear && p.hasAuthor);
+  const cleanDatedSourceCount = new Set(cleanDatedPool.map((p) => p.sourceId)).size;
+  if (cleanDatedSourceCount >= Math.min(3, topK) || cleanDatedPool.length >= Math.min(4, topK)) {
+    pool = cleanDatedPool;
+  } else {
+    const anyDatedPool = pool.filter((p) => p.hasYear);
+    const anyDatedSourceCount = new Set(anyDatedPool.map((p) => p.sourceId)).size;
+    if (anyDatedSourceCount >= Math.min(3, topK) || anyDatedPool.length >= Math.min(4, topK)) {
+      pool = anyDatedPool;
+    }
+  }
 
   pool.sort((a, b) => b.score - a.score);
 
@@ -197,7 +267,14 @@ export async function retrieveEvidencePassages(
   const countBySource = new Map<string, number>();
 
   for (const item of pool) {
-    const { lexicalScore: _l, semanticScore: _s, ...clean } = item;
+    const {
+      lexicalScore: _l,
+      semanticScore: _s,
+      hasYear: _y,
+      hasAuthor: _a,
+      isRawUrlTitle: _u,
+      ...clean
+    } = item;
     const current = countBySource.get(item.sourceId) ?? 0;
     if (current < maxPassagesPerSource) {
       selected.push(clean);

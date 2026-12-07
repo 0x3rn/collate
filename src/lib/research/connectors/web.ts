@@ -1,21 +1,70 @@
-import { TRUSTED_INSTITUTIONAL_DOMAINS } from "@/config/research";
+import { isTrustedInstitutionalHost } from "@/config/research";
 import type { SourceType } from "@/db/schema";
 import type { RawSourceCandidate } from "@/lib/research/types";
 import { buildPoliteUserAgent, fetchWithTimeout, parseSafeYear } from "./http";
 import type { ConnectorEnv, ConnectorSearchOptions, SourceConnector } from "./types";
 
+const KNOWN_INSTITUTIONAL_PUBLISHERS: ReadonlyArray<readonly [string, string]> = [
+  ["worldbank.org", "World Bank"],
+  ["imf.org", "International Monetary Fund"],
+  ["who.int", "World Health Organization"],
+  ["un.org", "United Nations"],
+  ["oecd.org", "OECD"],
+  ["unesco.org", "UNESCO"],
+  ["cbn.gov.ng", "Central Bank of Nigeria"],
+  ["cdc.gov", "Centers for Disease Control and Prevention"],
+  ["nih.gov", "National Institutes of Health"],
+];
+
+function inferInstitutionalPublisher(url: string): string | null {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    for (const [domain, label] of KNOWN_INSTITUTIONAL_PUBLISHERS) {
+      if (host === domain || host.endsWith(`.${domain}`)) {
+        return label;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function classifyWebSourceType(url: string): SourceType {
   try {
     const host = new URL(url).hostname.toLowerCase();
-    const isInstitutional = TRUSTED_INSTITUTIONAL_DOMAINS.some((domain) =>
-      domain.startsWith(".")
-        ? host.endsWith(domain)
-        : host === domain || host.endsWith(`.${domain}`)
-    );
-    return isInstitutional ? "institutional" : "web";
+    return isTrustedInstitutionalHost(host) ? "institutional" : "web";
   } catch {
     return "web";
   }
+}
+
+/**
+ * Extracts a high-confidence publication year from structured URL paths (e.g.
+ * `/wp-content/uploads/2025/10/...`, `/journals/018/2023/020/...`, `/2024/06/report`)
+ * when a web search API omits `published_date`.
+ */
+export function extractYearFromStructuredUrl(rawUrl: string): number | null {
+  let pathname: string;
+  try {
+    pathname = new URL(rawUrl).pathname;
+  } catch {
+    return null;
+  }
+  const patterns = [
+    /\/(19[9]\d|20[0-3]\d)\/(?:0?[1-9]|1[0-2])(?:\/|$)/,
+    /\/journals\/[^/]+\/(19[9]\d|20[0-3]\d)\//i,
+    /\/(?:articles?|papers?|publications?|reports?|insights?|blog|news|working-papers?)\/(19[9]\d|20[0-3]\d)(?:\/|$)/i,
+    /(?:^|\/)(19[9]\d|20[0-3]\d)-[01]\d-[0-3]\d(?:\/|-|$)/,
+  ];
+  for (const re of patterns) {
+    const m = pathname.match(re);
+    if (m?.[1]) {
+      const parsed = parseSafeYear(m[1]);
+      if (parsed) return parsed;
+    }
+  }
+  return null;
 }
 
 const NON_PERSON_PIPE_SUFFIX_RE =
@@ -32,6 +81,15 @@ function normalizeWebCandidate(item: {
   let url = item.url.trim();
   let title = item.title.trim();
   if (!url || !title) return null;
+
+  // Reject raw-URL titles (e.g. "https://femsbukjournals.org.ng/..." or bare PDF filenames)
+  // that produce broken cite keys like "@httpsfemsbukjournd" and carry no bibliographic metadata.
+  if (/^(?:https?:\/\/|www\.)/i.test(title)) {
+    return null;
+  }
+  if (!/\s/.test(title) && /\.(?:pdf|docx?|html?)$/i.test(title)) {
+    return null;
+  }
 
   // Canonicalize raw arXiv PDF URLs to /abs/ so deduplication merges with arXiv API metadata
   // instead of creating authorless PDF filename citations like "(RevECIPeru2025.0008 n.d.)".
@@ -67,12 +125,18 @@ function normalizeWebCandidate(item: {
     }
   }
 
+  if (!publisher && sourceType === "institutional") {
+    publisher = inferInstitutionalPublisher(url);
+  }
+
+  const year = parseSafeYear(item.published) ?? extractYearFromStructuredUrl(url);
+
   return {
     url,
     doi: null,
     title,
     authors,
-    year: parseSafeYear(item.published),
+    year,
     publisher,
     venue: null,
     sourceType,

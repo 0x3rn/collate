@@ -1,7 +1,9 @@
 import {
+  hostMatchesDomainList,
+  isTrustedInstitutionalHost,
   LOW_CREDIBILITY_DOMAINS,
   RESEARCH_CONFIG,
-  TRUSTED_INSTITUTIONAL_DOMAINS,
+  WEB_AGGREGATOR_DOMAINS,
 } from "@/config/research";
 import type { DeduplicatedSource, ScoredSource } from "./types";
 
@@ -11,16 +13,6 @@ function extractHost(url: string): string {
   } catch {
     return "";
   }
-}
-
-function hostMatchesList(host: string, list: readonly string[]): boolean {
-  if (!host) return false;
-  return list.some((entry) => {
-    if (entry.startsWith(".")) {
-      return host.endsWith(entry);
-    }
-    return host === entry || host.endsWith(`.${entry}`);
-  });
 }
 
 function tokenizeForRelevance(text: string): Set<string> {
@@ -56,7 +48,7 @@ export function scoreSourceCredibility(
   const cfg = RESEARCH_CONFIG.scoring;
   const host = extractHost(source.url);
 
-  if (hostMatchesList(host, LOW_CREDIBILITY_DOMAINS)) {
+  if (hostMatchesDomainList(host, LOW_CREDIBILITY_DOMAINS)) {
     return 10;
   }
 
@@ -66,7 +58,7 @@ export function scoreSourceCredibility(
     score += cfg.doiBonus;
   }
 
-  if (hostMatchesList(host, TRUSTED_INSTITUTIONAL_DOMAINS)) {
+  if (isTrustedInstitutionalHost(host)) {
     score += cfg.trustedDomainBonus;
   }
 
@@ -95,13 +87,12 @@ export function scoreSourceCredibility(
   }
 
   // Demote authorless web aggregator scrapes (e.g. Academia.edu / ResearchGate HTML pages
-  // with no author metadata) so real indexed scholarly records always outrank them.
-  if (
-    source.sourceType === "web" &&
-    source.authors.length === 0 &&
-    hostMatchesList(host, ["academia.edu", "researchgate.net"])
-  ) {
-    score -= 10;
+  // with no author metadata) and undated authorless web snippets so indexed scholarly records
+  // always outrank them.
+  if (source.authors.length === 0 && hostMatchesDomainList(host, WEB_AGGREGATOR_DOMAINS)) {
+    score -= 15;
+  } else if (source.sourceType === "web" && source.authors.length === 0 && !source.year) {
+    score -= 8;
   }
 
   return Math.max(0, Math.min(100, Math.round(score)));
