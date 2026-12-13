@@ -40,6 +40,12 @@ export const metadata: Metadata = {
   alternates: {
     canonical: "/",
   },
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/brand/collate-logo.svg", type: "image/svg+xml" },
+    ],
+  },
   openGraph: {
     title: SITE_TITLE,
     description: SITE_DESCRIPTION,

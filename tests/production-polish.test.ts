@@ -527,8 +527,15 @@ describe("Production polish: marketing opt-in prompt, cancelled checkouts, resul
 
     const robotsConfig = robots();
     expect(robotsConfig.sitemap).toBe(`${SITE_URL}/sitemap.xml`);
+    expect(robotsConfig.host).toBeUndefined();
+    expect(JSON.stringify(robotsConfig)).toContain("/api/auth/");
     expect(JSON.stringify(robotsConfig)).not.toContain("/admin");
     expect(JSON.stringify(robotsConfig)).not.toContain("/api/internal");
+
+    const faviconBuf = fs.readFileSync(path.resolve(process.cwd(), "public/favicon.ico"));
+    expect(faviconBuf.readUInt16LE(0)).toBe(0);
+    expect(faviconBuf.readUInt16LE(2)).toBe(1);
+    expect(faviconBuf.readUInt16LE(4)).toBeGreaterThanOrEqual(3);
 
     const graph = (buildLandingJsonLd()["@graph"] ?? []) as Array<{ "@type": string }>;
     const types = graph.map((n) => n["@type"]);

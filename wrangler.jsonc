@@ -63,6 +63,7 @@
       "!/email/*",
       "!/og-image.png",
       "!/llms.txt",
+      "!/favicon.ico",
     ],
   },
   "images": {
