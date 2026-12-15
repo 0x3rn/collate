@@ -68,7 +68,18 @@ export function extractYearFromStructuredUrl(rawUrl: string): number | null {
 }
 
 const NON_PERSON_PIPE_SUFFIX_RE =
-  /\b(academic|press|journal|journals|core|direct|online|nature|portfolio|central|scholar|library|society|university|institute|institutes|publishers?|publishing|media|health|organization|organisation|researchgate|academia|elsevier|springer|wiley|oxford|cambridge|pubmed|sciencedirect|frontiers|hindawi|taylor|francis|sage|mdpi|biorxiv|medrxiv|arxiv|ssrn|wikipedia|britannica|news|today|review|reports?|clinic|hospital|ministry|government|bank|commission|council|foundation|network|open\s+access)\b/i;
+  /\b(academic|press|journal|journals|core|direct|online|nature|portfolio|central|scholar|library|society|university|institute|institutes|publishers?|publishing|media|health|organization|organisation|researchgate|academia|elsevier|springer|wiley|oxford|cambridge|pubmed|sciencedirect|frontiers|hindawi|taylor|francis|sage|mdpi|biorxiv|medrxiv|arxiv|ssrn|wikipedia|britannica|news|today|review|reports?|clinic|hospital|ministry|government|bank|commission|council|foundation|network|open\s+access|testing|labs|laboratories|laboratory|engineering|systems|solutions|technologies|ltd|llc|inc|corp|corporation)\b/i;
+
+const AUTHOR_PROFILE_PIPE_HOSTS = ["academia.edu", "researchgate.net"] as const;
+
+function isAuthorProfilePipeHost(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return AUTHOR_PROFILE_PIPE_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
 
 function normalizeWebCandidate(item: {
   url: string;
@@ -108,8 +119,9 @@ function normalizeWebCandidate(item: {
     sourceType = "preprint";
   }
 
-  // Extract trailing author from Academia.edu / ResearchGate page titles ("An AVO analysis project | D. Lumley"),
-  // while routing known publisher/platform suffixes ("... | Oxford Academic") to publisher instead of authors.
+  // Extract trailing author ONLY on author-profile hosts (Academia.edu / ResearchGate: "An AVO analysis project | D. Lumley").
+  // On all other websites ("Material Outgassing in Space Engineering | Resonate Testing", "... | Oxford Academic"),
+  // a trailing `| Site Name` is the corporate/site publisher, never a human author.
   const authors: string[] = [];
   let publisher: string | null = null;
   const pipeAuthorMatch = title.match(
@@ -118,10 +130,10 @@ function normalizeWebCandidate(item: {
   if (pipeAuthorMatch?.[1] && pipeAuthorMatch[2]) {
     title = pipeAuthorMatch[1].trim();
     const trailing = pipeAuthorMatch[2].trim();
-    if (NON_PERSON_PIPE_SUFFIX_RE.test(trailing)) {
-      publisher = trailing;
-    } else {
+    if (isAuthorProfilePipeHost(url) && !NON_PERSON_PIPE_SUFFIX_RE.test(trailing)) {
       authors.push(trailing);
+    } else {
+      publisher = trailing;
     }
   }
 

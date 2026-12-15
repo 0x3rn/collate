@@ -826,4 +826,113 @@ describe("Pillar 1 — Citation parsing, title cleaning, connectors, and retriev
 
     d1Ctx.close();
   });
+
+  it("preserves corporate/group authors literally, strips LaTeX braces, scopes web pipe authors, and applies APA 7 21+ truncation", async () => {
+    // 1. Group/corporate authors are never split into Given/Family, while human names with substrings are untouched
+    expect(parseAuthorToCsl("Euclid Collaboration")).toEqual({ literal: "Euclid Collaboration" });
+    expect(parseAuthorToCsl("E21 Committee")).toEqual({ literal: "E21 Committee" });
+    expect(parseAuthorToCsl("Resonate Testing")).toEqual({ literal: "Resonate Testing" });
+    expect(parseAuthorToCsl("I. Kova{č}i{ć}")).toEqual({ family: "Kovačić", given: "I." });
+    expect(parseAuthorToCsl("Vincent Miller")).toEqual({ family: "Miller", given: "Vincent" });
+
+    // 2. Legacy inverted corporate/group authors + LaTeX braces are repaired at display time
+    const repairedLegacy = normalizeCslItemForDisplay({
+      id: "collaboration2026",
+      type: "manuscript",
+      title: "Euclid Data Release 1 (DR1)",
+      author: [
+        { family: "Collaboration", given: "Euclid" },
+        { family: "Kova{č}i{ć}", given: "I." },
+      ],
+      issued: { "date-parts": [[2026]] },
+      URL: "https://arxiv.org/abs/2611.16548",
+    });
+    expect(repairedLegacy.author).toEqual([
+      { literal: "Euclid Collaboration" },
+      { family: "Kovačić", given: "I." },
+    ]);
+
+    // 3. Web pipe suffix on non-profile hosts goes to publisher, never authors
+    const fetchFn = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                url: "https://resonatetesting.com/material-outgassing-in-space-engineering/",
+                title: "Material Outgassing in Space Engineering | Resonate Testing",
+                content: "Outgassing test requirements for space hardware.",
+                published_date: "2026-09-02",
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+    );
+    const webRes = await tavilyConnector.search("material outgassing", {
+      maxResults: 5,
+      timeoutMs: 3000,
+      env: { TAVILY_API_KEY: "test-key" },
+      fetchFn,
+      now: new Date("2026-12-14T00:00:00Z"),
+    });
+    expect(webRes).toHaveLength(1);
+    expect(webRes[0]?.title).toBe("Material Outgassing in Space Engineering");
+    expect(webRes[0]?.authors).toEqual([]);
+    expect(webRes[0]?.publisher).toBe("Resonate Testing");
+
+    // 4. Corporate publisher as author in APA 7 does not duplicate publisher name
+    const resonateItem = buildCslItemFromSource({
+      citeKey: "resonate2026",
+      title: "Material Outgassing in Space Engineering",
+      authors: [],
+      publisher: "Resonate Testing",
+      year: 2026,
+      url: "https://resonatetesting.com/material-outgassing-in-space-engineering/",
+      sourceType: "web",
+      retrievedAt: new Date("2026-12-14T00:00:00Z"),
+    });
+
+    // 5. 25-author collaboration paper applies APA 7 §9.8 truncation (first 19, ..., final author)
+    const manyAuthors = [
+      "Euclid Collaboration",
+      ...Array.from({ length: 24 }, (_, idx) => `Author${idx + 1} Surname${idx + 1}`),
+    ];
+    const euclidItem = buildCslItemFromSource({
+      citeKey: "euclid2026",
+      title: "Euclid Data Release 1 (DR1): Spacecraft performance in the L2 environment",
+      authors: manyAuthors,
+      year: 2026,
+      venue: "arXiv",
+      url: "https://arxiv.org/abs/2611.16548",
+      sourceType: "preprint",
+      retrievedAt: new Date("2026-12-14T00:00:00Z"),
+    });
+
+    const rendered = renderDraftWithCitations({
+      draftText: "Outgassing affects optics [@euclid2026; @resonate2026].",
+      registry: new Map([
+        ["euclid2026", euclidItem],
+        ["resonate2026", resonateItem],
+      ]),
+      style: "apa7",
+    });
+
+    expect(rendered.renderedText).toBe(
+      "Outgassing affects optics (Euclid Collaboration et al., 2026; Resonate Testing, 2026)."
+    );
+    const euclidBib =
+      rendered.bibliography.find((b) => b.citeKey === "euclid2026")?.formatted ?? "";
+    expect(euclidBib).toContain("Euclid Collaboration, Surname1, A.");
+    expect(euclidBib).toContain("Surname18, A., ... Surname24, A.");
+    expect(euclidBib).not.toContain("Surname19");
+    expect(euclidBib).not.toContain("Surname20");
+    expect(euclidBib).not.toContain("& Surname24");
+
+    const resonateBib =
+      rendered.bibliography.find((b) => b.citeKey === "resonate2026")?.formatted ?? "";
+    expect(resonateBib).toBe(
+      "Resonate Testing (2026). Material Outgassing in Space Engineering. https://resonatetesting.com/material-outgassing-in-space-engineering/"
+    );
+  });
 });

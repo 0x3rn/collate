@@ -71,6 +71,10 @@ function formatAuthorsApa(authors: CslAuthor[]): string {
   });
   if (formatted.length === 1) return formatted[0]!;
   if (formatted.length === 2) return `${formatted[0]}, & ${formatted[1]}`;
+  // APA 7 §9.8: for 21 or more authors, list the first 19 authors, an ellipsis (...), and the final author.
+  if (formatted.length > 20) {
+    return `${formatted.slice(0, 19).join(", ")}, ... ${formatted[formatted.length - 1]}`;
+  }
   return `${formatted.slice(0, -1).join(", ")}, & ${formatted[formatted.length - 1]}`;
 }
 
@@ -83,6 +87,9 @@ function formatAuthorsHarvard(authors: CslAuthor[]): string {
   });
   if (formatted.length === 1) return formatted[0]!;
   if (formatted.length === 2) return `${formatted[0]} and ${formatted[1]}`;
+  if (formatted.length > 20) {
+    return `${formatted.slice(0, 19).join(", ")}, ... ${formatted[formatted.length - 1]}`;
+  }
   return `${formatted.slice(0, -1).join(", ")} and ${formatted[formatted.length - 1]}`;
 }
 
@@ -116,6 +123,7 @@ function formatAuthorsIeee(authors: CslAuthor[]): string {
   });
   if (formatted.length === 1) return formatted[0]!;
   if (formatted.length === 2) return `${formatted[0]} and ${formatted[1]}`;
+  if (formatted.length > 6) return `${formatted[0]} et al.`;
   return `${formatted.slice(0, -1).join(", ")}, and ${formatted[formatted.length - 1]}`;
 }
 
@@ -149,15 +157,17 @@ const BUILTIN_FORMATTERS: Record<CitationStyle, CitationStyleFormatter> = {
       return `(${parts.join("; ")})`;
     },
     formatBibliographyEntry(item) {
-      const authors = formatAuthorsApa(item.author) || item.publisher;
+      const authorList = formatAuthorsApa(item.author);
+      const authors = authorList || item.publisher;
       const year = getYearString(item);
       const title = stripTrailingTitlePeriod(item.title);
       const titleEnd = /[?!]$/.test(title) ? "" : ".";
       const container = item["container-title"]
         ? ` ${stripTrailingTitlePeriod(item["container-title"])}.`
         : "";
+      // APA 7 §9.29: omit the publisher from the source element when it already appears as the author.
       const pub =
-        !item["container-title"] && item.publisher
+        !item["container-title"] && item.publisher && authorList
           ? ` ${stripTrailingTitlePeriod(item.publisher)}.`
           : "";
       const ref = getDoiOrUrl(item, "https");
@@ -181,14 +191,15 @@ const BUILTIN_FORMATTERS: Record<CitationStyle, CitationStyleFormatter> = {
       return `(${parts.join("; ")})`;
     },
     formatBibliographyEntry(item) {
-      const authors = formatAuthorsHarvard(item.author) || item.publisher;
+      const authorList = formatAuthorsHarvard(item.author);
+      const authors = authorList || item.publisher;
       const year = getYearString(item);
       const title = stripTrailingTitlePeriod(item.title);
       const container = item["container-title"]
         ? `, ${stripTrailingTitlePeriod(item["container-title"])}`
         : "";
       const pub =
-        !item["container-title"] && item.publisher
+        !item["container-title"] && item.publisher && authorList
           ? `, ${stripTrailingTitlePeriod(item.publisher)}`
           : "";
       const ref = item.DOI ? ` doi:${item.DOI}.` : item.URL ? ` Available at: ${item.URL}.` : "";
@@ -241,14 +252,15 @@ const BUILTIN_FORMATTERS: Record<CitationStyle, CitationStyleFormatter> = {
       return `(${parts.join("; ")})`;
     },
     formatBibliographyEntry(item) {
-      const authors = formatAuthorsMlaOrChicago(item.author) || item.publisher || "Unknown author";
+      const authorList = formatAuthorsMlaOrChicago(item.author);
+      const authors = authorList || item.publisher || "Unknown author";
       const year = getYearString(item);
       const title = stripTrailingTitlePeriod(item.title);
       const container = item["container-title"]
         ? ` ${stripTrailingTitlePeriod(item["container-title"])}.`
         : "";
       const pub =
-        !item["container-title"] && item.publisher
+        !item["container-title"] && item.publisher && authorList
           ? ` ${stripTrailingTitlePeriod(item.publisher)}.`
           : "";
       const ref = getDoiOrUrl(item, "https");
@@ -323,7 +335,7 @@ export interface RenderedDraftCitations {
 function getSortKey(item: CslItem): string {
   const firstAuthor = item.author[0]
     ? getAuthorSurname(item.author[0]).toLowerCase()
-    : item.title.toLowerCase();
+    : (item.publisher?.trim() || item.title).toLowerCase();
   const year = getYearString(item);
   return `${firstAuthor}::${year}::${item.title.toLowerCase()}`;
 }

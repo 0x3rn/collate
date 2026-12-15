@@ -40,25 +40,23 @@ export const CslItemSchema = z.object({
 
 export type CslItem = z.infer<typeof CslItemSchema>;
 
-const INSTITUTIONAL_KEYWORDS = [
-  "organization",
-  "organisation",
-  "bank",
-  "ministry",
-  "department",
-  "university",
-  "institute",
-  "agency",
-  "commission",
-  "council",
-  "foundation",
-  "bureau",
-  "center",
-  "centre",
-  "association",
-  "united nations",
-  "world health",
-];
+const INSTITUTIONAL_AUTHOR_RE =
+  /\b(?:organization|organisation|bank|ministry|department|university|institute|institutes|agency|commission|council|foundation|bureau|center|centre|association|united\s+nations|world\s+health|collaboration|consortium|committee|working\s+group|task\s+force|team|group|project|testing|labs|laboratories|laboratory|engineering|systems|solutions|technologies|ltd|llc|inc|corp|corporation|society|federation|academy|initiative|programme)\b/i;
+
+/**
+ * Strips stray LaTeX grouping braces from author names returned by arXiv/BibTeX feeds
+ * (e.g. "Kova{č}i{ć}" -> "Kovačić") and normalizes whitespace.
+ */
+export function cleanAuthorName(rawName: string): string {
+  return rawName
+    .replace(/\{([^{}\s]{1,4})\}/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function isInstitutionalAuthorName(name: string): boolean {
+  return INSTITUTIONAL_AUTHOR_RE.test(name);
+}
 
 const NAME_SUFFIX_RE = /^(?:jr|sr|ii|iii|iv|v|phd|md|dds|rn|esq)\.?$/i;
 
@@ -114,11 +112,32 @@ export function repairInvertedPubMedAuthor(author: CslAuthor): CslAuthor {
   return author;
 }
 
-export function parseAuthorToCsl(rawName: string): CslAuthor {
-  const clean = rawName.trim();
-  const lower = clean.toLowerCase();
+/**
+ * Normalizes a stored CSL author for display/export:
+ * 1. Strips stray LaTeX braces (e.g. "Kova{č}i{ć}" -> "Kovačić").
+ * 2. Recombines legacy split corporate/group authors (e.g. `{ family: "Collaboration", given: "Euclid" }`
+ *    -> `{ literal: "Euclid Collaboration" }`, `{ family: "Testing", given: "Resonate" }` -> `{ literal: "Resonate Testing" }`).
+ * 3. Repairs legacy inverted PubMed authors (`{ family: "WT", given: "Alharbi" }` -> `{ family: "Alharbi", given: "W T" }`).
+ */
+export function repairCslAuthorForDisplay(author: CslAuthor): CslAuthor {
+  if ("literal" in author) {
+    return { literal: cleanAuthorName(author.literal) };
+  }
+  const family = cleanAuthorName(author.family);
+  const given = author.given ? cleanAuthorName(author.given) : undefined;
+  if (given) {
+    const combined = `${given} ${family}`;
+    if (isInstitutionalAuthorName(family) || isInstitutionalAuthorName(combined)) {
+      return { literal: combined };
+    }
+  }
+  return repairInvertedPubMedAuthor(given ? { family, given } : { family });
+}
 
-  if (INSTITUTIONAL_KEYWORDS.some((kw) => lower.includes(kw))) {
+export function parseAuthorToCsl(rawName: string): CslAuthor {
+  const clean = cleanAuthorName(rawName);
+
+  if (isInstitutionalAuthorName(clean)) {
     return { literal: clean };
   }
 

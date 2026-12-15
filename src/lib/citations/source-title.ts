@@ -1,4 +1,4 @@
-import { repairInvertedPubMedAuthor, type CslItem } from "./csl";
+import { repairCslAuthorForDisplay, type CslItem } from "./csl";
 
 /**
  * Cleans the titles that web search results give us before they are shown in a citation.
@@ -258,7 +258,7 @@ export const UNTITLED_DOCUMENT = "[Untitled document]";
  */
 export function normalizeCslItemForDisplay(item: CslItem): CslItem {
   const title = cleanSourceTitle(item.title) || UNTITLED_DOCUMENT;
-  const repairedAuthors = item.author.map(repairInvertedPubMedAuthor);
+  const repairedAuthors = item.author.map(repairCslAuthorForDisplay);
   const organisation =
     repairedAuthors.length === 0 && !item.publisher?.trim() ? organisationForUrl(item.URL) : null;
   return {
